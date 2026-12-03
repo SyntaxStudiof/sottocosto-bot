@@ -11,7 +11,8 @@ import logging
 import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple
-import urllib.request
+from security import is_amazon_image, is_product_url, is_asin, fetch_product_page
+from urllib.parse import urlsplit
 from bs4 import BeautifulSoup
 
 import config
@@ -39,32 +40,29 @@ AMAZON_IMG_DOMAINS = (
 
 
 def _is_amazon_image(url: Optional[str]) -> bool:
-    return bool(url) and any(d in url for d in AMAZON_IMG_DOMAINS)
+    return is_amazon_image(url)
 
 
 def _http_get(url: str, timeout: int = 10) -> Optional[bytes]:
     try:
-        req = urllib.request.Request(
-            url,
-            headers={"User-Agent": USER_AGENT, "Accept-Language": "it-IT,it;q=0.9"},
-        )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return resp.read()
+        _, html = fetch_product_page(url, headers={"User-Agent": USER_AGENT, "Accept-Language": "it-IT,it;q=0.9"}, timeout=timeout)
+        return html.encode("utf-8")
     except Exception as e:
         log.warning("HTTP GET fallita su %s: %s", url, e)
         return None
 
 
 def extract_asin(url: str) -> Optional[str]:
-    m = ASIN_RE.search(url or "")
+    if not is_product_url(url):
+        return None
+    m = ASIN_RE.search(urlsplit(url).path)
     return m.group(1).upper() if m else None
 
 
 def resolve_short_link(url: str) -> Optional[str]:
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            return resp.geturl()
+        final_url, _ = fetch_product_page(url, headers={"User-Agent": USER_AGENT})
+        return final_url
     except Exception as e:
         log.warning("Risoluzione short link fallita per %s: %s", url, e)
         return None
@@ -118,6 +116,8 @@ def estrai_dati_da_html(html: str) -> Dict[str, Optional[str]]:
 
 def fetch_amazon_meta(asin: str) -> Dict[str, Optional[str]]:
     out = {"immagine_url": None, "titolo": None}
+    if not is_asin(asin):
+        return out
     html_bytes = _http_get(f"https://www.amazon.it/dp/{asin}")
     if not html_bytes:
         return out

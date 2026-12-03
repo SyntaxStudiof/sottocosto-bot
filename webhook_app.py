@@ -6,6 +6,7 @@ import requests
 from flask import Flask, request
 
 from config import TELEGRAM_BOT_TOKEN
+from security import owner_update, valid_webhook_secret
 from telegram_commands import (
     handle_aggiungi,
     handle_pending_reply,
@@ -16,6 +17,7 @@ from telegram_commands import (
 from main import pubblica_prodotto
 
 app = Flask(__name__)
+app.config["MAX_CONTENT_LENGTH"] = 256 * 1024
 
 OWNER_CHAT_ID = os.environ.get("TELEGRAM_OWNER_CHAT_ID", "")
 
@@ -36,14 +38,21 @@ def _notify_owner_error(err_text):
 
 @app.route("/webhook", methods=["POST"])
 def webhook():
-    update = request.get_json(silent=True) or {}
+    secret = os.environ.get("TELEGRAM_WEBHOOK_SECRET", "")
+    if not valid_webhook_secret(secret, request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")):
+        return "", 403
+    update = request.get_json(silent=True)
+    if not owner_update(update, OWNER_CHAT_ID):
+        return "", 200
 
     try:
         if "callback_query" in update:
             handle_callback_query(update["callback_query"])
         else:
             message = update.get("message", {})
-            text = message.get("text", "")
+            text = message.get("text") or ""
+            if not isinstance(text, str):
+                return "", 200
             chat_id = message.get("chat", {}).get("id")
 
             if text == "/start":
@@ -62,7 +71,7 @@ def webhook():
         print(err)
         _notify_owner_error(err)
 
-    # IMPORTANTE: rispondere sempre 200, subito, qualunque cosa succeda.
+    # Conferma gli update autenticati per evitare retry indesiderati.
     return "", 200
 
 

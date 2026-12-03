@@ -3,6 +3,7 @@ import random
 from datetime import datetime, timezone
 
 from config import MIN_DISCOUNT_PERCENT
+from security import is_product_url, is_amazon_image
 from sheet_client import get_all_rows, mark_row, now_iso
 
 
@@ -58,7 +59,7 @@ def pick_next_product(min_discount=MIN_DISCOUNT_PERCENT):
             continue
 
         # --- CONTROLLO FONDAMENTALE: Salta le offerte senza immagine ---
-        if not row.get("immagine_url", "").strip():
+        if not is_amazon_image(row.get("immagine_url", "").strip()) or not is_product_url(row.get("link_affiliato", "").strip()):
             continue
 
         try:

@@ -11,6 +11,8 @@ from telethon.sessions import StringSession
 from utils import clean_title, split_multiple_offers
 from sheet_client import get_state, set_state, get_all_rows, append_product_row
 from config import AUTO_APPROVAL_ENABLED
+from security import is_product_url, fetch_product_page
+from urllib.parse import urlsplit
 from ai_offer_parser import parse_offerta_da_testo
 from auto_approval import arricchisci_dati_da_html, valida_offerta, prodotti_recenti_dal_foglio
 
@@ -52,11 +54,10 @@ def _run_async(coro, timeout=90):
 
 def resolve_and_extract_asin(link):
     try:
-        resp = requests.get(link, allow_redirects=True, timeout=10, headers=HEADERS)
-        final_url = resp.url
-        match = re.search(r"/(?:dp|gp/product)/([A-Z0-9]{10})", final_url)
+        final_url, html = fetch_product_page(link, headers=HEADERS, timeout=10)
+        match = re.search(r"/(?:dp|gp/product|gp/aw/d)/([A-Z0-9]{10})(?:/|$)", urlsplit(final_url).path, re.ASCII)
         asin = match.group(1) if match else ""
-        return asin, resp.text, final_url
+        return asin, html, final_url
     except:
         return "", "", link
 
@@ -81,6 +82,9 @@ def extract_price(html):
 def find_product_link(text):
     all_links = AMAZON_URL_RE.findall(text)
     for link in all_links:
+        link = link.rstrip(").,]")
+        if not is_product_url(link):
+            continue
         link_lower = link.lower()
         if any(keyword in link_lower for keyword in PRIME_KEYWORDS):
             continue

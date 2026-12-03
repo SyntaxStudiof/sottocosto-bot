@@ -5,7 +5,9 @@ import requests
 from datetime import datetime, timedelta, timezone
 from bs4 import BeautifulSoup
 
-from config import TELEGRAM_BOT_TOKEN, TELEGRAM_CHANNEL_ID, AUTO_APPROVAL_ENABLED
+from config import TELEGRAM_BOT_TOKEN, TELEGRAM_CHANNEL_ID, AUTO_APPROVAL_ENABLED, AFFILIATE_TAG
+from security import is_product_url, is_amazon_image, fetch_product_page, is_asin
+from urllib.parse import urlsplit
 from sheet_client import get_state, set_state, delete_state, get_state_json, set_state_json, append_product_row, get_all_rows
 from auto_approval import arricchisci_dati, valida_offerta, prodotti_recenti_dal_foglio
 
@@ -18,7 +20,6 @@ HEADERS = {
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
 }
 
-AFFILIATE_TAG = "sottocostoclu-21"
 
 PROMPTS = {
     "titolo": "Non sono riuscito a recuperare il titolo, potresti scriverlo?",
@@ -78,11 +79,10 @@ def delete_message(chat_id, message_id):
 
 
 def resolve_and_extract_asin(link):
-    resp = requests.get(link, allow_redirects=True, timeout=20, headers=HEADERS)
-    final_url = resp.url
-    match = re.search(r"/(?:dp|gp/product)/([A-Z0-9]{10})", final_url)
+    final_url, html = fetch_product_page(link, headers=HEADERS, timeout=20)
+    match = re.search(r"/(?:dp|gp/product|gp/aw/d)/([A-Z0-9]{10})(?:/|$)", urlsplit(final_url).path, re.ASCII)
     asin = match.group(1) if match else ""
-    return asin, resp.text, final_url
+    return asin, html, final_url
 
 
 def extract_title(html):
@@ -314,6 +314,11 @@ def finalize(chat_id):
     prezzo_scontato = state.get("prezzo_scontato", "")
     prezzo_pieno = state.get("prezzo_pieno", "")
 
+    if not is_asin(asin) or not is_product_url(link) or not is_amazon_image(immagine):
+        send_message(chat_id, "❌ Dati prodotto non validi. Ricomincia con /aggiungi.")
+        delete_state(_pending_key(chat_id))
+        return
+
     try:
         prezzo_scontato_f = float(str(prezzo_scontato).replace(",", "."))
         prezzo_pieno_f = float(str(prezzo_pieno).replace(",", "."))
@@ -369,16 +374,25 @@ def finalize(chat_id):
 
 def handle_aggiungi(chat_id, args):
     link = args.strip()
-    if not link.startswith("http"):
+    if not is_product_url(link):
         send_message(chat_id, "Mandami un link Amazon valido dopo /aggiungi")
         return
 
-    asin, html, final_url = resolve_and_extract_asin(link)
+    try:
+        asin, html, final_url = resolve_and_extract_asin(link)
+    except (ValueError, requests.RequestException):
+        send_message(chat_id, "❌ Non riesco a verificare il link Amazon.it. Riprova con il link diretto del prodotto.")
+        return
+    if not is_asin(asin):
+        send_message(chat_id, "❌ Link prodotto Amazon.it non valido.")
+        return
     titolo = extract_title(html)
     immagine = extract_image(html)
+    if not is_amazon_image(immagine):
+        immagine = ""
     prezzo_scontato = extract_price(html)
     prezzo_pieno = extract_price_pieno(html)
-    link_con_tag = add_affiliate_tag(final_url)
+    link_con_tag = f"https://www.amazon.it/dp/{asin}?tag={AFFILIATE_TAG}"
 
     # --- Tentativo di auto-completamento e approvazione ---
     if AUTO_APPROVAL_ENABLED and asin:
@@ -465,6 +479,10 @@ def handle_pending_reply(chat_id, text):
             send_message(chat_id, "Deve essere un numero, es: 23.14. Riprova:")
             return True
 
+    if current_field == "immagine" and not is_amazon_image(value):
+        send_message(chat_id, "Usa un URL HTTPS di un CDN immagini Amazon autorizzato.")
+        return True
+
     state[current_field] = value
     state["queue"] = queue[1:]
     set_state_json(_pending_key(chat_id), state)
@@ -535,10 +553,20 @@ def handle_callback_query(callback_query):
         if prezzo_pieno is None:
             prezzo_pieno = prezzo_scontato
 
-        asin, html_page, final_url = resolve_and_extract_asin(link)
-        link_con_tag = add_affiliate_tag(final_url)
+        try:
+            asin, html_page, final_url = resolve_and_extract_asin(link)
+        except (ValueError, requests.RequestException):
+            answer_callback(callback_id, "Link Amazon non verificabile.")
+            return
+        if not is_asin(asin):
+            answer_callback(callback_id, "Prodotto Amazon non valido.")
+            return
+        link_con_tag = f"https://www.amazon.it/dp/{asin}?tag={AFFILIATE_TAG}"
         titolo_finale = titolo if titolo else "Prodotto Amazon"
         immagine_url = extract_image(html_page)
+        if not is_amazon_image(immagine_url):
+            answer_callback(callback_id, "Immagine Amazon non valida: usa /aggiungi.")
+            return
 
         sconto_percento = 0
         if prezzo_pieno > 0:
