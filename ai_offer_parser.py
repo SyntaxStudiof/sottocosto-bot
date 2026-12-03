@@ -12,6 +12,7 @@ import re
 from typing import Dict, Any, Optional, List
 
 from groq import AsyncGroq
+from price_rules import explicit_offer_prices, normalize_offer_prices
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 log = logging.getLogger("ai_offer_parser")
@@ -50,7 +51,7 @@ Regole:
 6. "immagine_url": URL immagine solo se presente esplicitamente nel testo; altrimenti null.
 7. "link_originale": primo link Amazon/amzn.to/amzn.eu presente nel messaggio.
 8. Se un dato non è certo, usa null.
-9. Se ci sono due prezzi, di norma il più basso è prezzo_scontato e il più alto è prezzo_pieno.
+9. Non scambiare o dedurre prezzi: usa solo valori esplicitamente attribuiti nel testo.
 10. Non inventare dati.
 """
 
@@ -140,35 +141,11 @@ def _fallback_regex_extract(testo: str, base: Optional[Dict[str, Any]] = None) -
         if m:
             res["asin"] = m.group(1).upper()
 
-    # Prezzi nel testo
-    prices = PRICE_RE.findall(testo or "")
-    nums: List[float] = []
-    for p in prices:
-        val = _safe_float(p)
-        if val is not None:
-            nums.append(val)
-
-    if nums:
-        nums = sorted(set(nums))
-        if res.get("prezzo_scontato") is None:
-            res["prezzo_scontato"] = nums[0]
-        if res.get("prezzo_pieno") is None and len(nums) > 1:
-            res["prezzo_pieno"] = nums[-1]
-
-    # Se il modello/fallback ha invertito i prezzi, correggi
-    ps = res.get("prezzo_scontato")
-    pp = res.get("prezzo_pieno")
-    if ps is not None and pp is not None and ps > pp:
-        res["prezzo_scontato"], res["prezzo_pieno"] = pp, ps
-
-    # Calcola sconto se possibile
-    ps = res.get("prezzo_scontato")
-    pp = res.get("prezzo_pieno")
-    if res.get("sconto_percent") is None and ps and pp and pp > 0 and ps < pp:
-        res["sconto_percent"] = round((1 - ps / pp) * 100)
-
-    res["prezzo_scontato_eur"] = _format_eur(res.get("prezzo_scontato"))
-    res["prezzo_pieno_eur"] = _format_eur(res.get("prezzo_pieno"))
+    # Monetary values must be independently attributable to the supplied text.
+    current, reference = explicit_offer_prices(testo)
+    res["prezzo_scontato"] = current
+    res["prezzo_pieno"] = reference
+    normalize_offer_prices(res)
 
     return res
 
@@ -232,29 +209,7 @@ async def parse_offerta_da_testo(testo: str) -> Dict[str, Any]:
             titolo = titolo[:197] + "..."
         result["titolo"] = titolo
 
-    # Prezzi
-    result["prezzo_scontato"] = _safe_float(parsed.get("prezzo_scontato"))
-    result["prezzo_pieno"] = _safe_float(parsed.get("prezzo_pieno"))
-
-    # Se Groq ha invertito i prezzi, correggi
-    ps = result["prezzo_scontato"]
-    pp = result["prezzo_pieno"]
-    if ps is not None and pp is not None and ps > pp:
-        result["prezzo_scontato"], result["prezzo_pieno"] = pp, ps
-
-    # Sconto
-    result["sconto_percent"] = _safe_int(parsed.get("sconto_percent"))
-
-    if (
-        result["sconto_percent"] is None
-        and result["prezzo_scontato"] is not None
-        and result["prezzo_pieno"] is not None
-        and result["prezzo_pieno"] > 0
-        and result["prezzo_scontato"] < result["prezzo_pieno"]
-    ):
-        result["sconto_percent"] = round(
-            (1 - result["prezzo_scontato"] / result["prezzo_pieno"]) * 100
-        )
+    # Prices are extracted deterministically below, never accepted from the AI.
 
     # ASIN
     asin = parsed.get("asin")

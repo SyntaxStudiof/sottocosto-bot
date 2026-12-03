@@ -14,6 +14,7 @@ from gspread.exceptions import APIError
 from config import AUTO_APPROVAL_ENABLED
 from security import is_product_url, fetch_product_page
 from urllib.parse import urlsplit
+from price_rules import explicit_offer_prices, format_eur, normalize_offer_prices
 from ai_offer_parser import parse_offerta_da_testo
 from auto_approval import arricchisci_dati_da_html, valida_offerta, prodotti_recenti_dal_foglio
 
@@ -161,45 +162,10 @@ def process_channel(client, channel_username, righe):
                 if candidate_id in processed_asins:
                     continue
 
-                # --- ESTRAZIONE PREZZI (versione robusta) ---
-                prezzi_scontati = re.findall(r'[Pp]rezzo\s*in\s*offerta\s*[:.]?\s*(\d+[.,]\d{2})', single_offer_text)
-                prezzi_originali = re.findall(r'[Pp]rezzo\s*consigliato\s*[:.]?\s*(\d+[.,]\d{2})', single_offer_text)
-
-                prezzo_scontato = None
-                prezzo_originale = None
-
-                if prezzi_scontati:
-                    prezzo_scontato = prezzi_scontati[0]
-
-                if prezzi_originali:
-                    prezzo_originale = prezzi_originali[0]
-
-                if prezzo_scontato is None or prezzo_originale is None:
-                    all_prices = PRICE_RE.findall(single_offer_text)
-                    if all_prices:
-                        float_prices = sorted([float(p.replace(',', '.')) for p in all_prices])
-                        if prezzo_scontato is None and len(float_prices) >= 1:
-                            prezzo_scontato = str(float_prices[0]).replace('.', ',')
-                        if prezzo_originale is None and len(float_prices) > 1:
-                            prezzo_originale = str(float_prices[-1]).replace('.', ',')
-
-                # Sanity check: se i prezzi sono invertiti, scambiali
-                if prezzo_scontato and prezzo_originale:
-                    try:
-                        p_s = float(prezzo_scontato.replace(",", "."))
-                        p_o = float(prezzo_originale.replace(",", "."))
-                        if p_s >= p_o:
-                            prezzo_scontato, prezzo_originale = prezzo_originale, prezzo_scontato
-                    except ValueError:
-                        pass
-
-                if prezzo_scontato is None:
-                    try:
-                        scraped_price = extract_price(html_page)
-                        if scraped_price:
-                            prezzo_scontato = scraped_price
-                    except:
-                        pass
+                # Reported prices must have explicit labels; ambiguity goes to manual review.
+                current, reference = explicit_offer_prices(single_offer_text)
+                prezzo_scontato = format_eur(current)
+                prezzo_originale = format_eur(reference)
 
                 title_cleaned = clean_title(single_offer_text)
 
@@ -208,16 +174,14 @@ def process_channel(client, channel_username, righe):
                 if AUTO_APPROVAL_ENABLED:
                     try:
                         dati = _run_async(parse_offerta_da_testo(single_offer_text))
-                        if not dati.get("prezzo_scontato") and prezzo_scontato:
-                            dati["prezzo_scontato"] = float(str(prezzo_scontato).replace(",", "."))
-                        if not dati.get("prezzo_pieno") and prezzo_originale:
-                            dati["prezzo_pieno"] = float(str(prezzo_originale).replace(",", "."))
+                        dati["prezzo_scontato"] = current
+                        dati["prezzo_pieno"] = reference
+                        normalize_offer_prices(dati)
                         if not dati.get("titolo"):
                             dati["titolo"] = title_cleaned
-                        if not dati.get("asin") and asin:
-                            dati["asin"] = asin
-                        if not dati.get("link_originale"):
-                            dati["link_originale"] = product_link
+                        # Do not let AI replace the identity of the resolved product.
+                        dati["asin"] = asin or None
+                        dati["link_originale"] = product_link
                         dati = arricchisci_dati_da_html(dati, html_page)
                         ok, motivi = valida_offerta(dati, prodotti_recenti_dal_foglio(righe))
                         if ok:

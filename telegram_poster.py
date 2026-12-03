@@ -1,20 +1,27 @@
 from telegram import Bot
 from html import escape
 from security import is_product_url, is_amazon_image
-from config import TELEGRAM_BOT_TOKEN, TELEGRAM_CHANNEL_ID
+from config import TELEGRAM_BOT_TOKEN, TELEGRAM_CHANNEL_ID, MIN_DISCOUNT_PERCENT
+from price_rules import parse_eur, format_eur, discount_percent
 
 
 def format_message(product: dict) -> str:
     if not is_product_url(product.get("affiliate_link")):
         raise ValueError("Link affiliato non valido")
-    risparmio = product["old_price"] - product["price"]
+    current, reference = parse_eur(product.get("price")), parse_eur(product.get("old_price"))
+    discount = discount_percent(current, reference)
+    if discount is None or discount < MIN_DISCOUNT_PERCENT:
+        raise ValueError("Prezzi o sconto non validi")
+    risparmio = reference - current
     title = escape(str(product["title"]))
     link = escape(product["affiliate_link"], quote=True)
     return (
         f"🔥 <b>OFFERTA IMPERDIBILE</b> 🔥\n\n"
         f"<b>{title}</b>\n\n"
-        f"<s>{product['old_price']:.2f}€</s>  ➜  <b>{product['price']:.2f}€</b>\n"
-        f"💥 Sconto del {product['discount_percent']}% (risparmi {risparmio:.2f}€)\n\n"
+        f"Prezzo segnalato: <b>{format_eur(current)} €</b>\n"
+        f"Riferimento segnalato: {format_eur(reference)} €\n"
+        f"💥 Differenza: {discount}% ({format_eur(risparmio)} €)\n"
+        f"<i>Prezzi segnalati, non verificati in tempo reale; possono cambiare. Controlla prima dell'acquisto.</i>\n\n"
         f'👉 <a href="{link}">Acquista ora</a>\n\n'
         f'<i>Link affiliato Amazon: potremmo ricevere una piccola commissione, '
         f'senza costi aggiuntivi per te.</i>'

@@ -3,6 +3,7 @@ import random
 from datetime import datetime, timezone
 
 from config import MIN_DISCOUNT_PERCENT
+from price_rules import parse_eur, discount_percent
 from security import is_product_url, is_amazon_image
 from sheet_client import get_all_rows, mark_row, now_iso
 
@@ -19,9 +20,11 @@ def _immagine_alta_qualita(url):
 
 def _is_valid(row):
     stato = row.get("stato", "").strip().upper()
-    if stato not in ("NUOVO", "APPROVATO"):
+    if stato != "APPROVATO":
         return False
     scade_il = row.get("scade_il", "").strip()
+    if not scade_il:
+        return False
     if scade_il:
         try:
             scadenza = datetime.fromisoformat(scade_il)
@@ -30,7 +33,7 @@ def _is_valid(row):
             if scadenza < datetime.now(timezone.utc):
                 return False
         except ValueError:
-            pass  # se il formato data non è valido, non blocchiamo
+            return False  # invalid expiry must not permit publication
     return True
 
 
@@ -62,12 +65,8 @@ def pick_next_product(min_discount=MIN_DISCOUNT_PERCENT):
         if not is_amazon_image(row.get("immagine_url", "").strip()) or not is_product_url(row.get("link_affiliato", "").strip()):
             continue
 
-        try:
-            sconto = int(row.get("sconto_percento", 0))
-        except ValueError:
-            sconto = 0
-
-        if sconto < min_discount:
+        sconto = discount_percent(row.get("prezzo"), row.get("prezzo_originale"))
+        if sconto is None or sconto < min_discount:
             continue
         if not _is_valid(row):
             continue
@@ -83,9 +82,9 @@ def pick_next_product(min_discount=MIN_DISCOUNT_PERCENT):
 
     product = {
         "title": chosen.get("titolo", "").strip(),
-        "price": float(str(chosen.get("prezzo", 0)).replace(",", ".")),
-        "old_price": float(str(chosen.get("prezzo_originale", 0)).replace(",", ".")),
-        "discount_percent": int(chosen.get("sconto_percento", 0)),
+        "price": parse_eur(chosen.get("prezzo")),
+        "old_price": parse_eur(chosen.get("prezzo_originale")),
+        "discount_percent": discount_percent(chosen.get("prezzo"), chosen.get("prezzo_originale")),
         "image_url": chosen.get("immagine_url", "").strip(),
         "affiliate_link": chosen.get("link_affiliato", "").strip(),
     }

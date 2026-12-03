@@ -15,6 +15,7 @@ from security import is_amazon_image, is_product_url, is_asin, fetch_product_pag
 from urllib.parse import urlsplit
 from bs4 import BeautifulSoup
 from offer_images import lookup_authorized_image
+from price_rules import normalize_offer_prices, discount_percent
 
 import config
 from utils import clean_title
@@ -145,11 +146,7 @@ def arricchisci_dati(dati: Dict[str, Any]) -> Dict[str, Any]:
 
     res["link_affiliato"] = build_affiliate_link(res.get("asin"))
 
-    if res.get("prezzo_pieno") is None and res.get("prezzo_scontato") and res.get("sconto_percent") and res["sconto_percent"] < 100:
-        res["prezzo_pieno"] = round(res["prezzo_scontato"] / (1 - res["sconto_percent"] / 100), 2)
-
-    if res.get("sconto_percent") is None and res.get("prezzo_scontato") and res.get("prezzo_pieno") and res["prezzo_pieno"] > 0:
-        res["sconto_percent"] = round((1 - res["prezzo_scontato"] / res["prezzo_pieno"]) * 100)
+    normalize_offer_prices(res)
 
     # Titolo mancante -> dalla pagina Amazon
     if res.get("asin") and not res.get("titolo"):
@@ -179,11 +176,7 @@ def arricchisci_dati_da_html(dati: Dict[str, Any], html: str) -> Dict[str, Any]:
 
     res["link_affiliato"] = build_affiliate_link(res.get("asin"))
 
-    if res.get("prezzo_pieno") is None and res.get("prezzo_scontato") and res.get("sconto_percent") and res["sconto_percent"] < 100:
-        res["prezzo_pieno"] = round(res["prezzo_scontato"] / (1 - res["sconto_percent"] / 100), 2)
-
-    if res.get("sconto_percent") is None and res.get("prezzo_scontato") and res.get("prezzo_pieno") and res["prezzo_pieno"] > 0:
-        res["sconto_percent"] = round((1 - res["prezzo_scontato"] / res["prezzo_pieno"]) * 100)
+    normalize_offer_prices(res)
 
     if res.get("asin") and not res.get("titolo"):
         meta = estrai_dati_da_html(html)
@@ -255,16 +248,13 @@ def valida_offerta(dati: Dict[str, Any], righe_recenti: Tuple[Set[str], Set[str]
     
     if not dati.get("link_affiliato"):
         motivi.append("link affiliato non costruibile")
-    ps, pp = dati.get("prezzo_scontato"), dati.get("prezzo_pieno")
-    if not ps or ps <= 0:
-        motivi.append("prezzo scontato mancante")
-    if not pp or pp <= 0:
-        motivi.append("prezzo pieno mancante")
-    if ps and pp and ps >= pp:
-        motivi.append("prezzo scontato non inferiore al pieno")
-    sconto = dati.get("sconto_percent")
-    if sconto is None or sconto < MIN_DISCOUNT:
+    sconto = discount_percent(dati.get("prezzo_scontato"), dati.get("prezzo_pieno"))
+    if sconto is None:
+        motivi.append("prezzi mancanti, non validi o non confrontabili")
+    elif sconto < MIN_DISCOUNT:
         motivi.append("sconto sotto soglia (%d%%)" % MIN_DISCOUNT)
+    if sconto != dati.get("sconto_percent"):
+        motivi.append("percentuale non coerente con i prezzi")
     if not _is_amazon_image(dati.get("immagine_url")):
         motivi.append("immagine Amazon mancante")
     return (len(motivi) == 0, motivi)

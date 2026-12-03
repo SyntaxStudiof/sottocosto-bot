@@ -10,6 +10,8 @@ from config import TELEGRAM_BOT_TOKEN, TELEGRAM_CHANNEL_ID, AUTO_APPROVAL_ENABLE
 from security import is_product_url, is_amazon_image, fetch_product_page, is_asin
 from urllib.parse import urlsplit
 from offer_images import lookup_authorized_image
+from price_rules import parse_eur, format_eur, discount_percent
+from config import MIN_DISCOUNT_PERCENT
 from auto_approval import extract_asin
 from sheet_client import get_state, set_state, delete_state, delete_states, get_state_json, set_state_json, append_product_row, get_all_rows
 from auto_approval import arricchisci_dati, valida_offerta, prodotti_recenti_dal_foglio
@@ -27,8 +29,8 @@ HEADERS = {
 PROMPTS = {
     "titolo": "Non sono riuscito a recuperare il titolo, potresti scriverlo?",
     "immagine": "Mandami il link HTTPS dell’immagine del prodotto, solo se hai il diritto di pubblicarla. /annulla per interrompere.",
-    "prezzo_scontato": "Qual è il prezzo scontato? (es: 23.14)",
-    "prezzo_pieno": "Qual è il prezzo pieno originale? (es: 29.99)",
+    "prezzo_scontato": "Qual è il prezzo finale attuale verificato, senza condizioni non dichiarate? (es: 23,14)",
+    "prezzo_pieno": "Qual è il prezzo di riferimento documentato? (es: 29,99). Non stimarlo.",
 }
 
 
@@ -325,15 +327,13 @@ def finalize(chat_id):
         delete_state(_pending_key(chat_id))
         return
 
-    try:
-        prezzo_scontato_f = float(str(prezzo_scontato).replace(",", "."))
-        prezzo_pieno_f = float(str(prezzo_pieno).replace(",", "."))
-        if not (math.isfinite(prezzo_scontato_f) and math.isfinite(prezzo_pieno_f) and 0 < prezzo_scontato_f < prezzo_pieno_f):
-            raise ValueError("Prezzi non validi")
-    except ValueError:
+    prezzo_scontato_f = parse_eur(prezzo_scontato)
+    prezzo_pieno_f = parse_eur(prezzo_pieno)
+    sconto_percento = discount_percent(prezzo_scontato_f, prezzo_pieno_f)
+    if sconto_percento is None or sconto_percento < MIN_DISCOUNT_PERCENT:
         state["queue"] = ["prezzo_scontato", "prezzo_pieno"]
         set_state_json(_pending_key(chat_id), state)
-        send_message(chat_id, "❌ Prezzi non validi. Inserisci di nuovo entrambi.")
+        send_message(chat_id, f"❌ Prezzi non validi o sconto inferiore al {MIN_DISCOUNT_PERCENT}%. Verifica entrambi oppure usa /annulla.")
         ask_next(chat_id)
         return
 
@@ -352,12 +352,11 @@ def finalize(chat_id):
             row.get("ASIN") == asin and row.get("aggiunto_il") == stamp
             for row in righe
         )
-        sconto_percento = round((1 - prezzo_scontato_f / prezzo_pieno_f) * 100)
         if not already_saved:
             append_product_row({
                 "titolo": titolo,
-                "prezzo": str(prezzo_scontato_f).replace(".", ","),
-                "prezzo_originale": str(prezzo_pieno_f).replace(".", ","),
+                "prezzo": format_eur(prezzo_scontato_f),
+                "prezzo_originale": format_eur(prezzo_pieno_f),
                 "sconto_percento": sconto_percento,
                 "link_affiliato": link,
                 "immagine_url": immagine,
@@ -399,47 +398,8 @@ def handle_aggiungi(chat_id, args):
         return
     titolo = extract_title(html)
     immagine = lookup_authorized_image(asin) or ""
-    prezzo_scontato = extract_price(html)
-    prezzo_pieno = extract_price_pieno(html)
     link_con_tag = f"https://www.amazon.it/dp/{asin}?tag={AFFILIATE_TAG}"
-
-    # --- Tentativo di auto-completamento e approvazione ---
-    if AUTO_APPROVAL_ENABLED and asin:
-        try:
-            dati = {
-                "titolo": titolo or None,
-                "prezzo_scontato": float(str(prezzo_scontato).replace(",", ".")) if prezzo_scontato else None,
-                "prezzo_pieno": float(str(prezzo_pieno).replace(",", ".")) if prezzo_pieno else None,
-                "sconto_percent": None,
-                "asin": asin,
-                "immagine_url": immagine or None,
-                "link_originale": final_url,
-            }
-            dati = arricchisci_dati(dati)
-            righe, _ = get_all_rows()
-            ok, motivi = valida_offerta(dati, prodotti_recenti_dal_foglio(righe))
-            if ok:
-                now = datetime.now(timezone.utc)
-                append_product_row({
-                    "titolo": dati["titolo"],
-                    "prezzo": dati["prezzo_scontato_eur"],
-                    "prezzo_originale": dati["prezzo_pieno_eur"],
-                    "sconto_percento": dati["sconto_percent"],
-                    "link_affiliato": dati["link_affiliato"],
-                    "immagine_url": dati["immagine_url"],
-                    "ASIN": dati["asin"],
-                    "fonte": "manuale",
-                    "stato": "APPROVATO",
-                    "aggiunto_il": now.isoformat(),
-                    "scade_il": (now + timedelta(hours=6)).isoformat(),
-                    "pubblicato_il": "",
-                })
-                send_message(chat_id, f"🤖 Aggiunto automaticamente: {dati['titolo']}\n💰 {dati['prezzo_scontato_eur']}€ invece di {dati['prezzo_pieno_eur']}€ (−{dati['sconto_percent']}%)")
-                return
-            else:
-                send_message(chat_id, "ℹ️ Dati incompleti, procedo con le domande: " + "; ".join(motivi))
-        except Exception as e:
-            send_message(chat_id, f"⚠️ Auto-completamento non riuscito, procedo con le domande.")
+    # Manual link entry requires owner-confirmed price data. No page-price guessing.
 
     # --- Flusso interattivo esistente (fallback) ---
     queue = []
@@ -495,13 +455,11 @@ def handle_pending_reply(chat_id, text):
     value = text.strip()
 
     if current_field in ("prezzo_scontato", "prezzo_pieno"):
-        try:
-            number = float(value.replace(",", "."))
-            if not math.isfinite(number) or number <= 0:
-                raise ValueError("Prezzo non valido")
-        except ValueError:
-            send_message(chat_id, "Deve essere un numero, es: 23.14. Riprova:")
+        number = parse_eur(value)
+        if number is None:
+            send_message(chat_id, "Inserisci un importo positivo in euro con al massimo due decimali, es. 23,14.")
             return True
+        value = format_eur(number)
 
     if current_field == "immagine" and not is_amazon_image(value):
         send_message(chat_id, "Usa un URL HTTPS di un CDN Amazon e solo se autorizzato per questo prodotto.")
@@ -560,16 +518,8 @@ def handle_callback_query(callback_query):
             answer_callback(callback_id, "Candidato non trovato o già gestito.")
             return
 
-        prezzo_scontato = None
-        prezzo_pieno = None
-        try:
-            if prezzo_scontato_str:
-                prezzo_scontato = float(prezzo_scontato_str.replace(",", "."))
-            if prezzo_pieno_str:
-                prezzo_pieno = float(prezzo_pieno_str.replace(",", "."))
-        except ValueError:
-            answer_callback(callback_id, "Errore nel formato dei prezzi.")
-            return
+        prezzo_scontato = parse_eur(prezzo_scontato_str)
+        prezzo_pieno = parse_eur(prezzo_pieno_str)
 
         # A missing image must never discard the proposal. Keep the candidate
         # and carry over its known data into the owner-only editing flow.
@@ -602,19 +552,9 @@ def handle_callback_query(callback_query):
         if not immagine_url:
             queue.append("immagine")
 
-        # Ask again if a price is missing, invalid or the proposal is old.
-        try:
-            created = datetime.fromisoformat(get_state(f"pending_candidate_creato_il_{candidate_id}", ""))
-            recent = timedelta(0) <= datetime.now(timezone.utc) - created < timedelta(hours=6)
-        except (ValueError, TypeError):
-            recent = False
-        valid_prices = (
-            prezzo_scontato is not None and prezzo_pieno is not None
-            and math.isfinite(prezzo_scontato) and math.isfinite(prezzo_pieno)
-            and 0 < prezzo_scontato < prezzo_pieno
-        )
-        if not recent or not valid_prices:
-            queue.extend(["prezzo_scontato", "prezzo_pieno"])
+        # A manual approval confirms current and reference prices explicitly.
+        # Do not silently accept old or ambiguously reported values.
+        queue.extend(["prezzo_scontato", "prezzo_pieno"])
 
         set_state_json(_pending_key(chat_id), {
             "candidate_id": candidate_id,
@@ -623,8 +563,8 @@ def handle_callback_query(callback_query):
             "titolo": titolo_finale,
             "immagine": immagine_url,
             "asin": asin,
-            "prezzo_scontato": prezzo_scontato if valid_prices else "",
-            "prezzo_pieno": prezzo_pieno if valid_prices else "",
+            "prezzo_scontato": format_eur(prezzo_scontato) or "",
+            "prezzo_pieno": format_eur(prezzo_pieno) or "",
             "queue": queue,
         })
         answer_callback(callback_id, "Completa i dati mancanti.")
