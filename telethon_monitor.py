@@ -264,6 +264,7 @@ def process_channel(client, channel_username, righe):
                     f"pending_candidate_testo_{candidate_id}": title_cleaned,
                     f"pending_candidate_prezzo_scontato_{candidate_id}": prezzo_scontato,
                     f"pending_candidate_prezzo_originale_{candidate_id}": prezzo_originale,
+                    f"pending_candidate_creato_il_{candidate_id}": datetime.now(timezone.utc).isoformat(),
                 })
 
                 send_proposal(candidate_id, title_cleaned, product_link, prezzo_scontato, prezzo_originale)

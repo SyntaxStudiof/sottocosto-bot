@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from security import is_amazon_image, is_product_url, is_asin, fetch_product_page
 from urllib.parse import urlsplit
 from bs4 import BeautifulSoup
+from offer_images import lookup_authorized_image
 
 import config
 from utils import clean_title
@@ -88,7 +89,7 @@ def _immagine_alta_qualita(url: str) -> str:
 
 
 def estrai_dati_da_html(html: str) -> Dict[str, Optional[str]]:
-    """Estrae titolo e immagine dall'HTML già scaricato (senza richieste HTTP)."""
+    """Estrae il titolo dall’HTML già disponibile; non estrae immagini."""
     out = {"immagine_url": None, "titolo": None}
     if not html:
         return out
@@ -103,13 +104,6 @@ def estrai_dati_da_html(html: str) -> Dict[str, Optional[str]]:
         if og and og.get('content'):
             out["titolo"] = og['content']
 
-    main_img = soup.find('img', id='landingImage')
-    if main_img and main_img.get('src'):
-        out["immagine_url"] = main_img['src']
-    else:
-        og_img = soup.find('meta', property='og:image')
-        if og_img and og_img.get('content'):
-            out["immagine_url"] = og_img['content']
 
     return out
 
@@ -132,16 +126,8 @@ def _aggiorna_eur(res: Dict[str, Any]) -> None:
 
 
 def _pulisci_immagine(res: Dict[str, Any], html: str) -> None:
-    """Accetta SOLO immagini Amazon; altrimenti prova dalla pagina; se nulla, None."""
-    if not _is_amazon_image(res.get("immagine_url")):
-        res["immagine_url"] = None
-    if not res.get("immagine_url") and res.get("asin"):
-        meta = estrai_dati_da_html(html) if html else fetch_amazon_meta(res["asin"])
-        cand = meta.get("immagine_url")
-        if _is_amazon_image(cand):
-            res["immagine_url"] = _immagine_alta_qualita(cand)
-    if not _is_amazon_image(res.get("immagine_url")):
-        res["immagine_url"] = None
+    """Use only the optional authorized ASIN catalog; ignore AI/HTML images."""
+    res["immagine_url"] = lookup_authorized_image(res.get("asin"))
 
 
 def arricchisci_dati(dati: Dict[str, Any]) -> Dict[str, Any]:

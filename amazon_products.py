@@ -86,7 +86,7 @@ def pick_next_product(min_discount=MIN_DISCOUNT_PERCENT):
         "price": float(str(chosen.get("prezzo", 0)).replace(",", ".")),
         "old_price": float(str(chosen.get("prezzo_originale", 0)).replace(",", ".")),
         "discount_percent": int(chosen.get("sconto_percento", 0)),
-        "image_url": _immagine_alta_qualita(chosen.get("immagine_url", "").strip()),
+        "image_url": chosen.get("immagine_url", "").strip(),
         "affiliate_link": chosen.get("link_affiliato", "").strip(),
     }
     return product, (ws, chosen["_row_number"])

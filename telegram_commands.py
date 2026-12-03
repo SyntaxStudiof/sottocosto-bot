@@ -1,4 +1,5 @@
 import re
+import math
 import json
 import html as html_module
 import requests
@@ -8,6 +9,8 @@ from bs4 import BeautifulSoup
 from config import TELEGRAM_BOT_TOKEN, TELEGRAM_CHANNEL_ID, AUTO_APPROVAL_ENABLED, AFFILIATE_TAG
 from security import is_product_url, is_amazon_image, fetch_product_page, is_asin
 from urllib.parse import urlsplit
+from offer_images import lookup_authorized_image
+from auto_approval import extract_asin
 from sheet_client import get_state, set_state, delete_state, delete_states, get_state_json, set_state_json, append_product_row, get_all_rows
 from auto_approval import arricchisci_dati, valida_offerta, prodotti_recenti_dal_foglio
 
@@ -23,7 +26,7 @@ HEADERS = {
 
 PROMPTS = {
     "titolo": "Non sono riuscito a recuperare il titolo, potresti scriverlo?",
-    "immagine": "Non sono riuscito a recuperare l'immagine, puoi mandarmi il link?",
+    "immagine": "Mandami il link HTTPS dell’immagine del prodotto, solo se hai il diritto di pubblicarla. /annulla per interrompere.",
     "prezzo_scontato": "Qual è il prezzo scontato? (es: 23.14)",
     "prezzo_pieno": "Qual è il prezzo pieno originale? (es: 29.99)",
 }
@@ -279,6 +282,9 @@ def show_recap(chat_id):
 
 
 def handle_menu_aggiungi(chat_id):
+    if get_state_json(_pending_key(chat_id)):
+        send_message(chat_id, "Completa o annulla prima la modifica in corso con /annulla.")
+        return
     set_state_json(_pending_key(chat_id), {"waiting_for_link": True})
     send_message(chat_id, "🔗 Mandami il link Amazon dell'offerta:")
 
@@ -322,9 +328,13 @@ def finalize(chat_id):
     try:
         prezzo_scontato_f = float(str(prezzo_scontato).replace(",", "."))
         prezzo_pieno_f = float(str(prezzo_pieno).replace(",", "."))
+        if not (math.isfinite(prezzo_scontato_f) and math.isfinite(prezzo_pieno_f) and 0 < prezzo_scontato_f < prezzo_pieno_f):
+            raise ValueError("Prezzi non validi")
     except ValueError:
-        send_message(chat_id, "❌ Errore nei prezzi salvati. Riprova da capo con /aggiungi.")
-        delete_state(_pending_key(chat_id))
+        state["queue"] = ["prezzo_scontato", "prezzo_pieno"]
+        set_state_json(_pending_key(chat_id), state)
+        send_message(chat_id, "❌ Prezzi non validi. Inserisci di nuovo entrambi.")
+        ask_next(chat_id)
         return
 
     loading_msg = send_message(chat_id, "⏳ Salvataggio su Google Sheets in corso... attendi qualche secondo.")
@@ -346,9 +356,9 @@ def finalize(chat_id):
             "prezzo_originale": str(prezzo_pieno_f).replace(".", ","),
             "sconto_percento": sconto_percento,
             "link_affiliato": link,
-            "immagine_url": _immagine_alta_qualita(immagine),
+            "immagine_url": immagine,
             "ASIN": asin,
-            "fonte": "manuale",
+            "fonte": state.get("fonte", "manuale"),
             "stato": "APPROVATO",
             "aggiunto_il": now.isoformat(),
             "scade_il": (now + timedelta(hours=6)).isoformat(),
@@ -368,11 +378,19 @@ def finalize(chat_id):
         else:
             send_message(chat_id, error_text)
 
-    finally:
-        delete_state(_pending_key(chat_id))
+        send_message(chat_id, "I dati sono conservati. Usa /riprova per ritentare o /annulla per uscire.")
+        return
+
+    candidate_id = state.get("candidate_id")
+    if candidate_id:
+        delete_states([f"pending_candidate_{campo}_{candidate_id}" for campo in ("link", "testo", "prezzo_scontato", "prezzo_originale", "creato_il")])
+    delete_state(_pending_key(chat_id))
 
 
 def handle_aggiungi(chat_id, args):
+    if get_state_json(_pending_key(chat_id)):
+        send_message(chat_id, "Completa o annulla prima la modifica in corso con /annulla.")
+        return
     link = args.strip()
     if not is_product_url(link):
         send_message(chat_id, "Mandami un link Amazon valido dopo /aggiungi")
@@ -387,9 +405,7 @@ def handle_aggiungi(chat_id, args):
         send_message(chat_id, "❌ Link prodotto Amazon.it non valido.")
         return
     titolo = extract_title(html)
-    immagine = extract_image(html)
-    if not is_amazon_image(immagine):
-        immagine = ""
+    immagine = lookup_authorized_image(asin) or ""
     prezzo_scontato = extract_price(html)
     prezzo_pieno = extract_price_pieno(html)
     link_con_tag = f"https://www.amazon.it/dp/{asin}?tag={AFFILIATE_TAG}"
@@ -417,7 +433,7 @@ def handle_aggiungi(chat_id, args):
                     "prezzo_originale": dati["prezzo_pieno_eur"],
                     "sconto_percento": dati["sconto_percent"],
                     "link_affiliato": dati["link_affiliato"],
-                    "immagine_url": _immagine_alta_qualita(dati["immagine_url"]),
+                    "immagine_url": dati["immagine_url"],
                     "ASIN": dati["asin"],
                     "fonte": "manuale",
                     "stato": "APPROVATO",
@@ -463,6 +479,19 @@ def handle_aggiungi(chat_id, args):
     ask_next(chat_id)
 
 
+def handle_cancel(chat_id):
+    delete_state(_pending_key(chat_id))
+    send_message(chat_id, "Modifica annullata. Le proposte monitorate restano disponibili.")
+
+
+def handle_retry(chat_id):
+    state = get_state_json(_pending_key(chat_id))
+    if state and not state.get("waiting_for_link"):
+        ask_next(chat_id)
+    else:
+        send_message(chat_id, "Nessuna offerta da riprendere.")
+
+
 def handle_pending_reply(chat_id, text):
     state = get_state_json(_pending_key(chat_id))
     queue = state.get("queue", [])
@@ -474,13 +503,15 @@ def handle_pending_reply(chat_id, text):
 
     if current_field in ("prezzo_scontato", "prezzo_pieno"):
         try:
-            float(value.replace(",", "."))
+            number = float(value.replace(",", "."))
+            if not math.isfinite(number) or number <= 0:
+                raise ValueError("Prezzo non valido")
         except ValueError:
             send_message(chat_id, "Deve essere un numero, es: 23.14. Riprova:")
             return True
 
     if current_field == "immagine" and not is_amazon_image(value):
-        send_message(chat_id, "Usa un URL HTTPS di un CDN immagini Amazon autorizzato.")
+        send_message(chat_id, "Usa un URL HTTPS di un CDN Amazon e solo se autorizzato per questo prodotto.")
         return True
 
     state[current_field] = value
@@ -547,59 +578,69 @@ def handle_callback_query(callback_query):
             answer_callback(callback_id, "Errore nel formato dei prezzi.")
             return
 
-        if prezzo_scontato is None:
-            answer_callback(callback_id, "Prezzo scontato mancante, approvazione annullata.")
+        # A missing image must never discard the proposal. Keep the candidate
+        # and carry over its known data into the owner-only editing flow.
+        current = get_state_json(_pending_key(chat_id))
+        if current:
+            if current.get("candidate_id") == candidate_id:
+                answer_callback(callback_id, "Offerta già in modifica.")
+                ask_next(chat_id)
+            else:
+                answer_callback(callback_id, "Completa o annulla prima l'offerta in modifica.")
             return
-        if prezzo_pieno is None:
-            prezzo_pieno = prezzo_scontato
 
-        try:
-            asin, html_page, final_url = resolve_and_extract_asin(link)
-        except (ValueError, requests.RequestException):
-            answer_callback(callback_id, "Link Amazon non verificabile.")
-            return
+        asin = extract_asin(link)
+        if not is_asin(asin):
+            try:
+                asin, _, _ = resolve_and_extract_asin(link)
+            except (ValueError, requests.RequestException):
+                answer_callback(callback_id, "Link Amazon non verificabile.")
+                return
         if not is_asin(asin):
             answer_callback(callback_id, "Prodotto Amazon non valido.")
             return
+
+        immagine_url = lookup_authorized_image(asin) or ""
         link_con_tag = f"https://www.amazon.it/dp/{asin}?tag={AFFILIATE_TAG}"
-        titolo_finale = titolo if titolo else "Prodotto Amazon"
-        immagine_url = extract_image(html_page)
-        if not is_amazon_image(immagine_url):
-            answer_callback(callback_id, "Immagine Amazon non valida: usa /aggiungi.")
-            return
+        titolo_finale = titolo or ""
+        queue = []
+        if not titolo_finale:
+            queue.append("titolo")
+        if not immagine_url:
+            queue.append("immagine")
 
-        sconto_percento = 0
-        if prezzo_pieno > 0:
-            sconto_percento = round((1 - prezzo_scontato / prezzo_pieno) * 100)
-
-        now = datetime.now(timezone.utc)
-
+        # Ask again if a price is missing, invalid or the proposal is old.
         try:
-            append_product_row({
-                "titolo": titolo_finale,
-                "prezzo": str(prezzo_scontato).replace(".", ","),
-                "prezzo_originale": str(prezzo_pieno).replace(".", ","),
-                "sconto_percento": sconto_percento,
-                "link_affiliato": link_con_tag,
-                "immagine_url": immagine_url,
-                "ASIN": asin,
-                "fonte": "canale_terzo",
-                "stato": "APPROVATO",
-                "aggiunto_il": now.isoformat(),
-                "scade_il": (now + timedelta(hours=6)).isoformat(),
-                "pubblicato_il": "",
-            })
-            answer_callback(callback_id, "Aggiunto!")
-            edit_message(chat_id, message_id, "✅ Approvato e aggiunto alla coda.")
-        except Exception as e:
-            answer_callback(callback_id, f"❌ Errore salvataggio: {str(e)[:50]}...")
-            edit_message(chat_id, message_id, f"❌ ERRORE nell'approvazione:\n{str(e)}")
-            return
+            created = datetime.fromisoformat(get_state(f"pending_candidate_creato_il_{candidate_id}", ""))
+            recent = timedelta(0) <= datetime.now(timezone.utc) - created < timedelta(hours=6)
+        except (ValueError, TypeError):
+            recent = False
+        valid_prices = (
+            prezzo_scontato is not None and prezzo_pieno is not None
+            and math.isfinite(prezzo_scontato) and math.isfinite(prezzo_pieno)
+            and 0 < prezzo_scontato < prezzo_pieno
+        )
+        if not recent or not valid_prices:
+            queue.extend(["prezzo_scontato", "prezzo_pieno"])
 
-        delete_states([f"pending_candidate_{campo}_{candidate_id}" for campo in ("link", "testo", "prezzo_scontato", "prezzo_originale")])
+        set_state_json(_pending_key(chat_id), {
+            "candidate_id": candidate_id,
+            "fonte": "canale_terzo",
+            "link": link_con_tag,
+            "titolo": titolo_finale,
+            "immagine": immagine_url,
+            "asin": asin,
+            "prezzo_scontato": prezzo_scontato if valid_prices else "",
+            "prezzo_pieno": prezzo_pieno if valid_prices else "",
+            "queue": queue,
+        })
+        answer_callback(callback_id, "Completa i dati mancanti.")
+        ask_next(chat_id)
 
     elif data.startswith("scarta_"):
         candidate_id = data[len("scarta_"):]
-        delete_states([f"pending_candidate_{campo}_{candidate_id}" for campo in ("link", "testo", "prezzo_scontato", "prezzo_originale")])
+        if get_state_json(_pending_key(chat_id)).get("candidate_id") == candidate_id:
+            delete_state(_pending_key(chat_id))
+        delete_states([f"pending_candidate_{campo}_{candidate_id}" for campo in ("link", "testo", "prezzo_scontato", "prezzo_originale", "creato_il")])
         answer_callback(callback_id, "Scartato.")
         edit_message(chat_id, message_id, "❌ Scartato.")

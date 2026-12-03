@@ -13,6 +13,8 @@ from telegram_commands import (
     handle_callback_query,
     handle_start,
     handle_pending_link,
+    handle_cancel,
+    handle_retry,
 )
 from main import pubblica_prodotto
 
@@ -57,6 +59,10 @@ def webhook():
 
             if text == "/start":
                 handle_start(chat_id)
+            elif text == "/annulla":
+                handle_cancel(chat_id)
+            elif text == "/riprova":
+                handle_retry(chat_id)
             elif text.startswith("/aggiungi"):
                 args = text[len("/aggiungi"):].strip()
                 handle_aggiungi(chat_id, args)
