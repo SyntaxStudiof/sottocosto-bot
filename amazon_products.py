@@ -52,7 +52,7 @@ def _data_aggiunta(row):
 
 
 def pick_next_product(min_discount=MIN_DISCOUNT_PERCENT):
-    rows, ws = get_all_rows()
+    rows, ws = get_all_rows(fresh=True)
     candidates = []
     for row in rows:
         if not row.get("titolo"):

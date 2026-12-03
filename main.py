@@ -8,7 +8,7 @@ from telegram import Bot
 from amazon_products import pick_next_product
 from config import TELEGRAM_BOT_TOKEN, TELEGRAM_CHANNEL_ID
 from telegram_poster import post_product, format_message
-from sheet_client import mark_row, now_iso, get_state, set_state
+from sheet_client import mark_row, now_iso, get_state, set_state, set_states
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 log = logging.getLogger("amazon_bot")
@@ -38,7 +38,7 @@ def _dentro_fascia_oraria():
 
 
 def _tempo_trascorso_abbastanza():
-    ultima = get_state(ULTIMA_PUBBLICAZIONE_KEY, "")
+    ultima = get_state(ULTIMA_PUBBLICAZIONE_KEY, "", fresh=True)
     if not ultima:
         return True
     try:
@@ -56,7 +56,7 @@ def _deve_svuotare():
     ora_italia = datetime.now(ZoneInfo("Europe/Rome"))
     if ora_italia.hour != ORA_SVUOTA:
         return False
-    ultimo_giorno_svuotato = get_state(SVUOTATO_OGGI_KEY, "")
+    ultimo_giorno_svuotato = get_state(SVUOTATO_OGGI_KEY, "", fresh=True)
     return ultimo_giorno_svuotato != _oggi_italia()
 
 
@@ -98,8 +98,7 @@ async def svuota_coda():
         pubblicati += 1
         await asyncio.sleep(PAUSA_TRA_POST_SVUOTAMENTO)
 
-    set_state(SVUOTATO_OGGI_KEY, _oggi_italia())
-    set_state(ULTIMA_PUBBLICAZIONE_KEY, now_iso())
+    set_states({SVUOTATO_OGGI_KEY: _oggi_italia(), ULTIMA_PUBBLICAZIONE_KEY: now_iso()})
     log.info("Svuotamento coda completato: %d prodotti pubblicati.", pubblicati)
     return pubblicati
 

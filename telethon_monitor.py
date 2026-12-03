@@ -9,7 +9,8 @@ from concurrent.futures import ThreadPoolExecutor
 from telethon.sync import TelegramClient
 from telethon.sessions import StringSession
 from utils import clean_title, split_multiple_offers
-from sheet_client import get_state, set_state, get_all_rows, append_product_row
+from sheet_client import get_state, set_state, set_states, get_all_rows, append_product_row
+from gspread.exceptions import APIError
 from config import AUTO_APPROVAL_ENABLED
 from security import is_product_url, fetch_product_page
 from urllib.parse import urlsplit
@@ -107,11 +108,14 @@ def send_proposal(candidate_id, testo_originale, link, prezzo_scontato, prezzo_o
     if prezzo_originale:
         testo += f"💰 Prezzo originale: {prezzo_originale}€\n"
 
-    requests.post(f"{BOT_API_URL}/sendMessage", data={
+    response = requests.post(f"{BOT_API_URL}/sendMessage", data={
         "chat_id": OWNER_CHAT_ID,
         "text": testo,
         "reply_markup": json.dumps(keyboard),
-    })
+    }, timeout=15)
+    response.raise_for_status()
+    if not response.json().get("ok"):
+        raise RuntimeError("Telegram non ha confermato la proposta")
 
 
 def process_channel(client, channel_username, righe):
@@ -129,12 +133,15 @@ def process_channel(client, channel_username, righe):
     now = datetime.now(timezone.utc)
 
     try:
-        for message in client.iter_messages(channel_username, min_id=last_id, limit=20):
-            if message.id > max_id_seen:
-                max_id_seen = message.id
+        if last_id:
+            messages = client.iter_messages(channel_username, min_id=last_id, reverse=True, limit=100)
+        else:
+            messages = reversed(list(client.iter_messages(channel_username, limit=20)))
+        for message in messages:
 
             message_date = message.date.replace(tzinfo=timezone.utc)
             if message_date < now - timedelta(hours=24):
+                max_id_seen = message.id
                 continue
 
             text = message.text or ""
@@ -215,7 +222,7 @@ def process_channel(client, channel_username, righe):
                         ok, motivi = valida_offerta(dati, prodotti_recenti_dal_foglio(righe))
                         if ok:
                             now_auto = datetime.now(timezone.utc)
-                            append_product_row({
+                            product_row = {
                                 "titolo": dati["titolo"],
                                 "prezzo": dati["prezzo_scontato_eur"],
                                 "prezzo_originale": dati["prezzo_pieno_eur"],
@@ -228,16 +235,20 @@ def process_channel(client, channel_username, righe):
                                 "aggiunto_il": now_auto.isoformat(),
                                 "scade_il": (now_auto + timedelta(hours=6)).isoformat(),
                                 "pubblicato_il": "",
-                            })
+                            }
+                            append_product_row(product_row)
+                            righe.append(product_row)
+                            auto_done = True
                             requests.post(f"{BOT_API_URL}/sendMessage", data={
                                 "chat_id": OWNER_CHAT_ID,
                                 "text": f"🤖 Auto-approvata: {dati['titolo']}\n💰 {dati['prezzo_scontato_eur']}€ invece di {dati['prezzo_pieno_eur']}€ (−{dati['sconto_percent']}%)",
-                            })
-                            auto_done = True
+                            }, timeout=15)
                         else:
                             print(f"[auto] Non approvata ({candidate_id}): {motivi}")
+                    except APIError:
+                        raise
                     except Exception as e:
-                        print(f"[auto] Errore pipeline, uso flusso manuale: {e}")
+                        print(f"[auto] Errore pipeline: {type(e).__name__}")
 
                 if auto_done:
                     processed_asins.append(candidate_id)
@@ -248,10 +259,12 @@ def process_channel(client, channel_username, righe):
                     continue
 
                 # --- Flusso manuale esistente (fallback) ---
-                set_state(f"pending_candidate_link_{candidate_id}", product_link)
-                set_state(f"pending_candidate_testo_{candidate_id}", title_cleaned)
-                set_state(f"pending_candidate_prezzo_scontato_{candidate_id}", prezzo_scontato)
-                set_state(f"pending_candidate_prezzo_originale_{candidate_id}", prezzo_originale)
+                set_states({
+                    f"pending_candidate_link_{candidate_id}": product_link,
+                    f"pending_candidate_testo_{candidate_id}": title_cleaned,
+                    f"pending_candidate_prezzo_scontato_{candidate_id}": prezzo_scontato,
+                    f"pending_candidate_prezzo_originale_{candidate_id}": prezzo_originale,
+                })
 
                 send_proposal(candidate_id, title_cleaned, product_link, prezzo_scontato, prezzo_originale)
 
@@ -261,6 +274,9 @@ def process_channel(client, channel_username, righe):
                 set_state(processed_asin_key, ",".join(processed_asins))
 
                 offers_found_here += 1
+
+            # Advance only after all offers in this message were handled.
+            max_id_seen = message.id
 
     finally:
         if max_id_seen > last_id:
@@ -272,11 +288,8 @@ def process_channel(client, channel_username, righe):
 def main():
     total_offers_found = 0
 
-    try:
-        righe, _ = get_all_rows()
-    except Exception as e:
-        print(f"Errore lettura foglio per anti-duplicato: {e}")
-        righe = []
+    righe, _ = get_all_rows(fresh=True)
+    failed_channels = []
 
     with TelegramClient(StringSession(SESSION_STRING), API_ID, API_HASH) as client:
         for channel in CHANNELS:
@@ -284,7 +297,11 @@ def main():
                 offers_found = process_channel(client, channel, righe)
                 total_offers_found += offers_found
             except Exception as e:
-                print(f"Errore su {channel}: {e}")
+                print(f"Errore su {channel}: {type(e).__name__}: {e}")
+                failed_channels.append(channel)
+
+    if failed_channels:
+        raise RuntimeError("Scansione incompleta: " + ", ".join(failed_channels))
 
     if total_offers_found == 0:
         requests.post(f"{BOT_API_URL}/sendMessage", data={

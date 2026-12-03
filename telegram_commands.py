@@ -8,7 +8,7 @@ from bs4 import BeautifulSoup
 from config import TELEGRAM_BOT_TOKEN, TELEGRAM_CHANNEL_ID, AUTO_APPROVAL_ENABLED, AFFILIATE_TAG
 from security import is_product_url, is_amazon_image, fetch_product_page, is_asin
 from urllib.parse import urlsplit
-from sheet_client import get_state, set_state, delete_state, get_state_json, set_state_json, append_product_row, get_all_rows
+from sheet_client import get_state, set_state, delete_state, delete_states, get_state_json, set_state_json, append_product_row, get_all_rows
 from auto_approval import arricchisci_dati, valida_offerta, prodotti_recenti_dal_foglio
 
 API_URL = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}"
@@ -594,13 +594,12 @@ def handle_callback_query(callback_query):
         except Exception as e:
             answer_callback(callback_id, f"❌ Errore salvataggio: {str(e)[:50]}...")
             edit_message(chat_id, message_id, f"❌ ERRORE nell'approvazione:\n{str(e)}")
+            return
 
-        for campo in ["link", "testo", "prezzo_scontato", "prezzo_originale"]:
-            delete_state(f"pending_candidate_{campo}_{candidate_id}")
+        delete_states([f"pending_candidate_{campo}_{candidate_id}" for campo in ("link", "testo", "prezzo_scontato", "prezzo_originale")])
 
     elif data.startswith("scarta_"):
         candidate_id = data[len("scarta_"):]
-        for campo in ["link", "testo", "prezzo_scontato", "prezzo_originale"]:
-            delete_state(f"pending_candidate_{campo}_{candidate_id}")
+        delete_states([f"pending_candidate_{campo}_{candidate_id}" for campo in ("link", "testo", "prezzo_scontato", "prezzo_originale")])
         answer_callback(callback_id, "Scartato.")
         edit_message(chat_id, message_id, "❌ Scartato.")

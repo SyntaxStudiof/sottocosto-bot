@@ -4,7 +4,7 @@ from sheet_client import get_all_rows, mark_row
 
 
 def controlla_scaduti():
-    righe, ws = get_all_rows()
+    righe, ws = get_all_rows(fresh=True)
     ora_adesso = datetime.now(timezone.utc)
     trovati = 0
 
