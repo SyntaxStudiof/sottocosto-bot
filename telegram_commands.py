@@ -337,54 +337,47 @@ def finalize(chat_id):
         ask_next(chat_id)
         return
 
-    loading_msg = send_message(chat_id, "⏳ Salvataggio su Google Sheets in corso... attendi qualche secondo.")
-
-    loading_msg_id = None
-    if loading_msg is not None and loading_msg.status_code == 200:
-        try:
-            loading_msg_id = loading_msg.json()["result"]["message_id"]
-        except Exception:
-            pass
+    # Keep a stable timestamp as an idempotency marker across manual retries.
+    # This reduces duplicates if Sheets committed a write but the response failed.
+    stamp = state.get("save_timestamp")
+    if not stamp:
+        stamp = datetime.now(timezone.utc).isoformat()
+        state["save_timestamp"] = stamp
+        set_state_json(_pending_key(chat_id), state)
 
     try:
+        now = datetime.fromisoformat(stamp)
+        righe, _ = get_all_rows(fresh=True)
+        already_saved = any(
+            row.get("ASIN") == asin and row.get("aggiunto_il") == stamp
+            for row in righe
+        )
         sconto_percento = round((1 - prezzo_scontato_f / prezzo_pieno_f) * 100)
-        now = datetime.now(timezone.utc)
-
-        append_product_row({
-            "titolo": titolo,
-            "prezzo": str(prezzo_scontato_f).replace(".", ","),
-            "prezzo_originale": str(prezzo_pieno_f).replace(".", ","),
-            "sconto_percento": sconto_percento,
-            "link_affiliato": link,
-            "immagine_url": immagine,
-            "ASIN": asin,
-            "fonte": state.get("fonte", "manuale"),
-            "stato": "APPROVATO",
-            "aggiunto_il": now.isoformat(),
-            "scade_il": (now + timedelta(hours=6)).isoformat(),
-            "pubblicato_il": "",
-        })
-
-        success_text = f"✅ Aggiunto e approvato: {titolo}\nSconto: {sconto_percento}%"
-        if loading_msg_id:
-            edit_message(chat_id, loading_msg_id, success_text)
-        else:
-            send_message(chat_id, success_text)
-
-    except Exception as e:
-        error_text = f"❌ ERRORE nel salvataggio su Google Sheets:\n\n{str(e)}\n\nControlla le colonne del foglio."
-        if loading_msg_id:
-            edit_message(chat_id, loading_msg_id, error_text)
-        else:
-            send_message(chat_id, error_text)
-
-        send_message(chat_id, "I dati sono conservati. Usa /riprova per ritentare o /annulla per uscire.")
+        if not already_saved:
+            append_product_row({
+                "titolo": titolo,
+                "prezzo": str(prezzo_scontato_f).replace(".", ","),
+                "prezzo_originale": str(prezzo_pieno_f).replace(".", ","),
+                "sconto_percento": sconto_percento,
+                "link_affiliato": link,
+                "immagine_url": immagine,
+                "ASIN": asin,
+                "fonte": state.get("fonte", "manuale"),
+                "stato": "APPROVATO",
+                "aggiunto_il": stamp,
+                "scade_il": (now + timedelta(hours=6)).isoformat(),
+                "pubblicato_il": "",
+            })
+        candidate_id = state.get("candidate_id")
+        if candidate_id:
+            delete_states([f"pending_candidate_{campo}_{candidate_id}" for campo in ("link", "testo", "prezzo_scontato", "prezzo_originale", "creato_il")])
+        delete_state(_pending_key(chat_id))
+    except Exception:
+        send_message(chat_id, "❌ Salvataggio non confermato. I dati restano disponibili: /riprova verifica prima se l'offerta esiste già.")
         return
 
-    candidate_id = state.get("candidate_id")
-    if candidate_id:
-        delete_states([f"pending_candidate_{campo}_{candidate_id}" for campo in ("link", "testo", "prezzo_scontato", "prezzo_originale", "creato_il")])
-    delete_state(_pending_key(chat_id))
+    # A Telegram notification failure must not turn a saved offer into a retry.
+    send_message(chat_id, f"✅ Aggiunto e approvato: {titolo}\nSconto: {sconto_percento}%")
 
 
 def handle_aggiungi(chat_id, args):
