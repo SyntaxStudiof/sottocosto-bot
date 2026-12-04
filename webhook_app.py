@@ -1,5 +1,4 @@
 import os
-import asyncio
 import traceback
 
 import requests
@@ -16,7 +15,6 @@ from telegram_commands import (
     handle_cancel,
     handle_retry,
 )
-from main import pubblica_prodotto
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 256 * 1024
@@ -83,15 +81,7 @@ def webhook():
 
 @app.route("/")
 def health():
-    # UptimeRobot pinga questo indirizzo ogni 5 minuti per tenere sveglio Render.
-    # Ne approfittiamo per controllare se è ora di pubblicare il prossimo prodotto.
-    try:
-        asyncio.run(pubblica_prodotto())
-    except Exception:
-        err = traceback.format_exc()
-        print(err)
-        _notify_owner_error(err)
-
+    # Public health check must never send Telegram posts or modify Sheets.
     return "Bot attivo", 200
 
 

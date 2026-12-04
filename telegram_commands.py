@@ -12,7 +12,9 @@ from urllib.parse import urlsplit
 from offer_images import lookup_authorized_image
 from price_rules import parse_eur, format_eur, discount_percent
 from config import MIN_DISCOUNT_PERCENT, DEDUP_ORE
-from dedup_rules import duplicate_reason, identity
+from dedup_rules import duplicate_reason, identity, date_utc
+from publication_rules import ITALY
+from amazon_products import eligible_products
 from auto_approval import extract_asin
 from sheet_client import get_state, set_state, delete_state, delete_states, get_state_json, set_state_json, append_product_row, get_all_rows
 from auto_approval import arricchisci_dati, valida_offerta, prodotti_recenti_dal_foglio
@@ -198,27 +200,17 @@ def handle_start(chat_id):
 
 
 def _ora_italiana(dt_utc):
-    return dt_utc + timedelta(hours=2)
+    if dt_utc.tzinfo is None:
+        dt_utc = dt_utc.replace(tzinfo=timezone.utc)
+    return dt_utc.astimezone(ITALY)
 
 
 def show_recap(chat_id):
     try:
-        righe, _ = get_all_rows()
+        righe, _ = get_all_rows(fresh=True)
         now = datetime.now(timezone.utc)
-
-        coda = []
-        for r in righe:
-            stato = (r.get("stato") or "").strip().upper()
-            if stato not in ("NUOVO", "APPROVATO"):
-                continue
-            scade = (r.get("scade_il") or "").strip()
-            if scade:
-                try:
-                    if datetime.fromisoformat(scade.replace("Z", "+00:00")) < now:
-                        continue
-                except Exception:
-                    pass
-            coda.append(r)
+        coda = eligible_products(righe, now=now)
+        uncertain = sum(str(r.get("stato") or "").strip().upper() == "IN_PUBBLICAZIONE" for r in righe)
 
         keyboard = {
             "inline_keyboard": [[
@@ -230,34 +222,23 @@ def show_recap(chat_id):
         if not coda:
             send_message(
                 chat_id,
-                "📭 <b>Coda vuota</b>\nNessuna offerta in attesa di pubblicazione.",
+                f"📭 <b>Coda idonea vuota</b>\nInvii da verificare: {uncertain}.",
                 reply_markup=json.dumps(keyboard),
                 parse_mode="HTML",
             )
             return
 
-        def sort_key(r):
-            try:
-                return datetime.fromisoformat((r.get("aggiunto_il") or "").replace("Z", "+00:00"))
-            except Exception:
-                return datetime.max.replace(tzinfo=timezone.utc)
-
-        coda.sort(key=sort_key)
-
-        approvate = sum(1 for r in coda if (r.get("stato") or "").strip().upper() == "APPROVATO")
-        nuove = len(coda) - approvate
-
         parti = []
         parti.append("📋 <b>CODA PUBBLICAZIONI</b>")
         parti.append("")
-        parti.append(f"✅ Pronte: <b>{len(coda)}</b>   (approvate {approvate} · nuove {nuove})")
+        parti.append(f"✅ Idonee: <b>{len(coda)}</b> · Invii da verificare: {uncertain}")
         parti.append("")
         parti.append("⏭ <b>Prossime uscite:</b>")
 
         for i, r in enumerate(coda[:5], 1):
             titolo = html_module.escape((r.get("titolo") or "Senza titolo").strip()[:70])
             prezzo = html_module.escape(str(r.get("prezzo", "?")))
-            sconto = html_module.escape(str(r.get("sconto_percento", "?")))
+            sconto = str(discount_percent(r.get("prezzo"), r.get("prezzo_originale")))
             try:
                 scade_it = _ora_italiana(
                     datetime.fromisoformat((r.get("scade_il") or "").replace("Z", "+00:00"))
@@ -267,7 +248,9 @@ def show_recap(chat_id):
                 scade_fmt = "—"
             parti.append("")
             parti.append(f"<b>{i}.</b> {titolo}")
-            parti.append(f"💰 {prezzo} € · −{sconto}% · ⏰ {scade_fmt}")
+            expiry = date_utc(r.get("scade_il"))
+            urgent = " · ⏳ Priorità" if expiry and expiry - now <= timedelta(hours=1) else ""
+            parti.append(f"💰 {prezzo} € · −{sconto}% · ⏰ {scade_fmt}{urgent}")
 
         if len(coda) > 5:
             parti.append("")
