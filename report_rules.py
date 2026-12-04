@@ -13,7 +13,8 @@ MONITOR_PREFIX = "stats_monitor_"
 PUBLISH_PREFIX = "stats_publish_"
 DISCARD_PREFIX = "stats_discard_"
 MONITOR_FIELDS = ("scans", "messages", "candidates", "duplicates", "auto", "proposals",
-                  "channel_errors", "errors", "paused", "ai_calls", "ai_errors", "ai_selected", "local")
+                  "channel_errors", "errors", "paused", "ai_calls", "ai_errors", "ai_selected", "local",
+                  "source_valid", "source_duplicates", "source_proposals", "source_errors")
 PUBLISH_FIELDS = ("runs", "sent", "errors", "skipped")
 
 
@@ -131,7 +132,8 @@ def format_report(report):
                   f"Auto-approvate: {m.get('auto', 0)} · proposte inviate: {m.get('proposals', 0)}",
                   f"Errori canale: {m.get('channel_errors', 0)} · scansioni fallite: {m.get('errors', 0)}",
                   f"Groq: {m.get('ai_calls', 0)} chiamate · {m.get('ai_errors', 0)} errori",
-                  f"Titoli locali: {m.get('local', 0)} · selezionati da AI: {m.get('ai_selected', 0)}"]
+                  f"Titoli locali: {m.get('local', 0)} · selezionati da AI: {m.get('ai_selected', 0)}",
+                  f"Fonti indipendenti: {m.get('source_proposals', 0)} proposte · {m.get('source_duplicates', 0)} duplicati · {m.get('source_errors', 0)} errori"]
     else:
         lines.append("Nessun dato di monitoraggio registrato.")
     lines += ["", f"Pubblicatore: dati presenti in {report['publisher_days']}/{report['days']} giorni"]

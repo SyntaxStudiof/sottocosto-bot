@@ -14,6 +14,9 @@ from gspread.exceptions import APIError
 from config import AUTO_APPROVAL_ENABLED, DEDUP_ORE, MIN_DISCOUNT_PERCENT
 from admin_rules import MONITOR_KEY, paused
 from report_store import record_run, run_id
+from source_ingest import scan_sources
+from source_rules import channels_enabled
+from sheet_client import get_settings
 from collections import Counter
 from dedup_rules import duplicate_reason, proposal_id, proposal_key, repeated_proposal
 from security import is_product_url, fetch_product_page
@@ -287,6 +290,10 @@ def _scan(stats):
 
     righe, _ = get_all_rows(fresh=True)
     failed_channels = []
+    total_offers_found += scan_sources(righe, stats, send_proposal)
+    if not channels_enabled(get_settings(fresh=True)):
+        print("Canali terzi sospesi; importazione indipendente completata")
+        return
 
     with TelegramClient(StringSession(SESSION_STRING), API_ID, API_HASH) as client:
         for channel in CHANNELS:

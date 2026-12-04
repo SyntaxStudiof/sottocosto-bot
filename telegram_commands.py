@@ -19,6 +19,7 @@ from amazon_products import eligible_products
 from admin_rules import PAUSE_KEY, MONITOR_KEY, HIDE_PREFIX, CONFIRM_PREFIX, paused, hidden_tokens, row_token, find_unique_row, page_items, can_hide, can_confirm, status
 from telegram_poster import format_message
 from report_rules import summarize, format_report, DISCARD_PREFIX
+from source_rules import SOURCE_ENABLED, CHANNELS_PAUSED, SEEN_PREFIX, source_enabled, channels_enabled, source_candidates
 from auto_approval import extract_asin
 from sheet_client import get_state, set_state, delete_state, delete_states, get_state_json, set_state_json, append_product_row, get_all_rows, get_settings, set_states
 from auto_approval import arricchisci_dati, valida_offerta, prodotti_recenti_dal_foglio
@@ -213,6 +214,7 @@ def handle_start(chat_id):
            [_button("▶ Riprendi monitor" if mon else "⏸ Pausa monitor", "adm_mon_on" if mon else "adm_mon_off")],
            [_button("⚠ Invii incerti", "adm_uncertain_0"), _button("📦 Escluse", "adm_hidden_0")],
            [_button("📊 Statistiche", "adm_stats_1"), _button("📋 Riepilogo", "menu_recap")],
+           [_button("🔎 Fonti offerte", "adm_sources")],
            [_button("🔄 Aggiorna", "menu_back")]])
 
 
@@ -281,7 +283,36 @@ def show_statistics(chat_id, days=1):
            [_button("🔙 Menu", "menu_back")]])
 
 
+def show_sources(chat_id):
+    settings = get_settings(fresh=True)
+    independent = source_enabled(settings)
+    third_party = channels_enabled(settings)
+    records = source_candidates(settings, min_discount=MIN_DISCOUNT_PERCENT)
+    reservations = sum(1 for r in records if settings.get(SEEN_PREFIX + r["id"]) == "reserved")
+    _menu(chat_id, "Fonti offerte\n"
+          f"Importazione dati autorizzati: {'ATTIVA' if independent else 'DISATTIVA'}\n"
+          f"Canali terzi: {'ATTIVI' if third_party else 'IN PAUSA'}\n"
+          f"Record validi presenti: {len(records)}\n"
+          f"Notifiche da verificare: {reservations}\n"
+          "L'importazione legge Config; non è un collegamento live ad Amazon.",
+          [[_button("Disattiva importazione" if independent else "Attiva importazione",
+                    "adm_source_off" if independent else "adm_source_on")],
+           [_button("Sospendi canali terzi" if third_party else "Riprendi canali terzi",
+                    "adm_channels_off" if third_party else "adm_channels_on")],
+           [_button("🔙 Menu", "menu_back")]])
+
+
 def handle_admin_callback(chat_id, data):
+    if data == "adm_sources":
+        show_sources(chat_id)
+        return
+    source_actions = {"adm_source_on": (SOURCE_ENABLED, "1"), "adm_source_off": (SOURCE_ENABLED, "0"),
+                      "adm_channels_on": (CHANNELS_PAUSED, "0"), "adm_channels_off": (CHANNELS_PAUSED, "1")}
+    if data in source_actions:
+        key, value = source_actions[data]
+        set_states({key: value}, fresh=True)
+        show_sources(chat_id)
+        return
     if data in ("adm_stats_1", "adm_stats_7"):
         show_statistics(chat_id, int(data[-1]))
         return
@@ -477,6 +508,13 @@ def finalize(chat_id):
             for row in righe
         )
         if not already_saved:
+            expires = now + timedelta(hours=6)
+            if state.get("fonte") == "fonte_autorizzata":
+                source_expiry = date_utc(state.get("source_expiry"))
+                if not source_expiry or source_expiry <= datetime.now(timezone.utc):
+                    send_message(chat_id, "Record fonte scaduto. Usa /annulla e attendi un nuovo dato.")
+                    return
+                expires = min(expires, source_expiry)
             reason = duplicate_reason(identity(asin, link), prezzo_scontato_f, righe, hours=DEDUP_ORE)
             if reason:
                 state["queue"] = ["prezzo_scontato", "prezzo_pieno"]
@@ -495,12 +533,12 @@ def finalize(chat_id):
                 "fonte": state.get("fonte", "manuale"),
                 "stato": "APPROVATO",
                 "aggiunto_il": stamp,
-                "scade_il": (now + timedelta(hours=6)).isoformat(),
+                "scade_il": expires.isoformat(),
                 "pubblicato_il": "",
             })
         candidate_id = state.get("candidate_id")
         if candidate_id:
-            delete_states([f"pending_candidate_{campo}_{candidate_id}" for campo in ("link", "testo", "prezzo_scontato", "prezzo_originale", "creato_il")])
+            delete_states([f"pending_candidate_{campo}_{candidate_id}" for campo in ("link", "testo", "prezzo_scontato", "prezzo_originale", "creato_il", "fonte", "source_expiry")])
         delete_state(_pending_key(chat_id))
     except Exception:
         send_message(chat_id, "❌ Salvataggio non confermato. I dati restano disponibili: /riprova verifica prima se l'offerta esiste già.")
@@ -647,7 +685,11 @@ def handle_callback_query(callback_query):
     # --- FLUSSO ESISTENTE: Approva/Scarta offerte monitorate ---
     if data.startswith("approva_"):
         candidate_id = data[len("approva_"):]
-        link = get_state(f"pending_candidate_link_{candidate_id}", "")
+        if not re.fullmatch(r"[A-Za-z0-9_]{1,56}", candidate_id):
+            answer_callback(callback_id, "Candidato non valido.")
+            return
+        settings = get_settings(fresh=True)
+        link = settings.get(f"pending_candidate_link_{candidate_id}", "")
         titolo = get_state(f"pending_candidate_testo_{candidate_id}", "")
         prezzo_scontato_str = get_state(f"pending_candidate_prezzo_scontato_{candidate_id}", "")
         prezzo_pieno_str = get_state(f"pending_candidate_prezzo_originale_{candidate_id}", "")
@@ -656,6 +698,11 @@ def handle_callback_query(callback_query):
             answer_callback(callback_id, "Candidato non trovato o già gestito.")
             return
 
+        source = settings.get(f"pending_candidate_fonte_{candidate_id}") or "canale_terzo"
+        source_expiry = settings.get(f"pending_candidate_source_expiry_{candidate_id}", "")
+        if source == "fonte_autorizzata" and (not date_utc(source_expiry) or date_utc(source_expiry) <= datetime.now(timezone.utc)):
+            answer_callback(callback_id, "Record fonte scaduto: serve un nuovo dato autorizzato.")
+            return
         prezzo_scontato = parse_eur(prezzo_scontato_str)
         prezzo_pieno = parse_eur(prezzo_pieno_str)
 
@@ -696,7 +743,8 @@ def handle_callback_query(callback_query):
 
         set_state_json(_pending_key(chat_id), {
             "candidate_id": candidate_id,
-            "fonte": "canale_terzo",
+            "fonte": source,
+            "source_expiry": source_expiry,
             "link": link_con_tag,
             "titolo": titolo_finale,
             "immagine": immagine_url,
@@ -719,7 +767,7 @@ def handle_callback_query(callback_query):
             return
         if get_state_json(_pending_key(chat_id)).get("candidate_id") == candidate_id:
             delete_state(_pending_key(chat_id))
-        updates = {f"pending_candidate_{campo}_{candidate_id}": "" for campo in ("link", "testo", "prezzo_scontato", "prezzo_originale", "creato_il")}
+        updates = {f"pending_candidate_{campo}_{candidate_id}": "" for campo in ("link", "testo", "prezzo_scontato", "prezzo_originale", "creato_il", "fonte", "source_expiry")}
         key = DISCARD_PREFIX + candidate_id
         updates[key] = settings.get(key) or datetime.now(timezone.utc).isoformat()
         set_states(updates, fresh=True)
