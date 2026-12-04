@@ -158,13 +158,19 @@ def _load_config(fresh=False):
     return _CONFIG_CACHE
 
 
+def get_settings(fresh=False):
+    """Read a consistent snapshot of Config values (no credentials here)."""
+    with _LOCK:
+        return {key: item[1] for key, item in _load_config(fresh).items()}
+
+
 def get_state(key, default="", fresh=False):
     with _LOCK:
         item = _load_config(fresh).get(key)
         return item[1] if item and item[1] != "" else default
 
 
-def set_states(values, existing_only=False):
+def set_states(values, existing_only=False, fresh=False):
     """Batch existing updates and append new keys in a single request each.
 
     Deletion clears the value instead of shifting rows, keeping cached indices
@@ -174,7 +180,7 @@ def set_states(values, existing_only=False):
     global _CONFIG_CACHE
     with _LOCK:
         ws = _get_config_worksheet()
-        cache = _load_config()
+        cache = _load_config(fresh)
         data, new, changed = [], [], {}
         for key, value in values.items():
             value = "" if value is None else str(value)

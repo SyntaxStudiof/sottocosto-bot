@@ -16,8 +16,10 @@ from dedup_rules import duplicate_reason, identity, date_utc
 from publication_rules import ITALY
 from offer_metadata import classify
 from amazon_products import eligible_products
+from admin_rules import PAUSE_KEY, MONITOR_KEY, HIDE_PREFIX, CONFIRM_PREFIX, paused, hidden_tokens, row_token, find_unique_row, page_items, can_hide, can_confirm, status
+from telegram_poster import format_message
 from auto_approval import extract_asin
-from sheet_client import get_state, set_state, delete_state, delete_states, get_state_json, set_state_json, append_product_row, get_all_rows
+from sheet_client import get_state, set_state, delete_state, delete_states, get_state_json, set_state_json, append_product_row, get_all_rows, get_settings, set_states
 from auto_approval import arricchisci_dati, valida_offerta, prodotti_recenti_dal_foglio
 
 API_URL = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}"
@@ -190,14 +192,136 @@ def _pending_key(chat_id):
 
 # ================= MENU CON PULSANTI =================
 
+def _button(label, data):
+    return {"text": label, "callback_data": data}
+
+
+def _menu(chat_id, text, buttons):
+    return send_message(chat_id, text, reply_markup=json.dumps({"inline_keyboard": buttons}))
+
+
 def handle_start(chat_id):
-    keyboard = {
-        "inline_keyboard": [[
-            {"text": "➕ Aggiungi offerta", "callback_data": "menu_aggiungi"},
-            {"text": "📋 Coda pubblicazioni", "callback_data": "menu_recap"},
-        ]]
-    }
-    send_message(chat_id, "👋 Cosa vuoi fare?", reply_markup=json.dumps(keyboard))
+    settings = get_settings(fresh=True)
+    pub = paused(settings.get(PAUSE_KEY))
+    mon = paused(settings.get(MONITOR_KEY))
+    _menu(chat_id, "SOTTOCOSTO | Amministrazione\n"
+          f"Pubblicazioni: {'IN PAUSA' if pub else 'ATTIVE'}\n"
+          f"Monitor: {'IN PAUSA' if mon else 'ATTIVO'}",
+          [[_button("➕ Aggiungi", "menu_aggiungi"), _button("📋 Coda", "adm_queue_0")],
+           [_button("▶ Riprendi post" if pub else "⏸ Pausa post", "adm_pub_on" if pub else "adm_pub_off")],
+           [_button("▶ Riprendi monitor" if mon else "⏸ Pausa monitor", "adm_mon_on" if mon else "adm_mon_off")],
+           [_button("⚠ Invii incerti", "adm_uncertain_0"), _button("📦 Escluse", "adm_hidden_0")],
+           [_button("📊 Riepilogo", "menu_recap"), _button("🔄 Aggiorna", "menu_back")]])
+
+
+def show_admin_list(chat_id, kind, page=0):
+    rows, _ = get_all_rows(fresh=True)
+    settings = get_settings(fresh=True)
+    hidden = hidden_tokens(settings)
+    if kind == "queue":
+        items = eligible_products(rows, hidden=hidden)
+    elif kind == "uncertain":
+        items = [r for r in rows if status(r) == "IN_PUBBLICAZIONE"]
+    else:
+        items = [r for r in rows if row_token(r) in hidden and status(r) == "APPROVATO"]
+    visible, page, last = page_items(items, page)
+    text = f"{'Coda pubblicazioni' if kind == 'queue' else 'Invii da verificare' if kind == 'uncertain' else 'Offerte escluse'} · {len(items)}\nPagina {page + 1}/{last + 1}"
+    buttons = []
+    for i, row in enumerate(visible, 1):
+        token = row_token(row)
+        title = str(row.get("titolo") or "Senza titolo")[:90]
+        text += f"\n\n{i}. {title}\n{row.get('prezzo', '?')} € · {status(row)}"
+        if token and find_unique_row(rows, token):
+            buttons.append([_button(f"{i}. Dettaglio", f"adm_view_{token}")])
+    nav = []
+    if page > 0:
+        nav.append(_button("◀", f"adm_{kind}_{page - 1}"))
+    if page < last:
+        nav.append(_button("▶", f"adm_{kind}_{page + 1}"))
+    if nav:
+        buttons.append(nav)
+    buttons.append([_button("🔙 Menu", "menu_back")])
+    _menu(chat_id, text, buttons)
+
+
+def admin_detail(chat_id, token):
+    rows, _ = get_all_rows(fresh=True)
+    row = find_unique_row(rows, token)
+    if not row:
+        send_message(chat_id, "Offerta non identificabile. Aggiorna la lista.")
+        return
+    settings = get_settings(fresh=True)
+    text = (f"{row.get('titolo', '')}\nASIN: {row.get('ASIN', '')}\n"
+            f"Stato: {status(row)}\nPrezzo: {row.get('prezzo', '')} €\n"
+            f"Riferimento: {row.get('prezzo_originale', '')} €\n"
+            f"Scadenza: {row.get('scade_il', '')}\n{row.get('link_affiliato', '')}")
+    buttons = []
+    if can_hide(row):
+        is_hidden = token in hidden_tokens(settings)
+        buttons.append([_button("Reincludi in coda" if is_hidden else "Escludi dalla coda",
+                                f"adm_show_{token}" if is_hidden else f"adm_hide_{token}")])
+        buttons.append([_button("Anteprima post", f"adm_preview_{token}")])
+    elif can_confirm(row):
+        if settings.get(CONFIRM_PREFIX + token):
+            text += "\nConferma in attesa del workflow."
+        else:
+            buttons.append([_button("Ho verificato: già pubblicato", f"adm_check_{token}")])
+    buttons.append([_button("🔙 Menu", "menu_back")])
+    _menu(chat_id, text[:3500], buttons)
+
+
+def handle_admin_callback(chat_id, data):
+    toggles = {"adm_pub_on": (PAUSE_KEY, "0"), "adm_pub_off": (PAUSE_KEY, "1"),
+               "adm_mon_on": (MONITOR_KEY, "0"), "adm_mon_off": (MONITOR_KEY, "1")}
+    if data in toggles:
+        key, value = toggles[data]
+        set_states({key: value}, fresh=True)
+        send_message(chat_id, "Impostazione salvata. Un'operazione già in corso potrebbe terminare.")
+        handle_start(chat_id)
+        return
+    match = re.fullmatch(r"adm_(queue|uncertain|hidden)_(\d{1,6})", data)
+    if match:
+        show_admin_list(chat_id, match.group(1), int(match.group(2)))
+        return
+    match = re.fullmatch(r"adm_(view|hide|show|preview|check|confirm)_([a-f0-9]{24})", data)
+    if not match:
+        send_message(chat_id, "Comando non valido.")
+        return
+    action, token = match.groups()
+    if action == "view":
+        admin_detail(chat_id, token)
+        return
+    rows, _ = get_all_rows(fresh=True)
+    row = find_unique_row(rows, token)
+    if not row:
+        send_message(chat_id, "Offerta non identificabile.")
+        return
+    if action in ("hide", "show") and can_hide(row):
+        set_states({HIDE_PREFIX + token: "1" if action == "hide" else "0"}, fresh=True)
+        send_message(chat_id, "Preferenza salvata. Il prossimo controllo la applicherà; un invio già in corso non può essere annullato.")
+    elif action == "preview" and can_hide(row):
+        try:
+            preview = format_message({"title": row.get("titolo"), "price": row.get("prezzo"),
+                                      "old_price": row.get("prezzo_originale"),
+                                      "affiliate_link": row.get("link_affiliato")})
+        except ValueError:
+            send_message(chat_id, "Offerta non valida per l'anteprima.")
+            return
+        send_message(chat_id, "<b>ANTEPRIMA PRIVATA — NON PUBBLICATA</b>\n\n" + preview, parse_mode="HTML")
+        return
+    elif action == "check" and can_confirm(row):
+        _menu(chat_id, "Conferma solo se hai verificato sul canale che questa specifica offerta è stata effettivamente pubblicata. Non verrà reinviata.",
+              [[_button("Confermo: presente sul canale", f"adm_confirm_{token}")],
+               [_button("Annulla", f"adm_view_{token}")]])
+        return
+    elif action == "confirm" and can_confirm(row):
+        settings = get_settings(fresh=True)
+        if not settings.get(CONFIRM_PREFIX + token):
+            set_states({CONFIRM_PREFIX + token: datetime.now(timezone.utc).isoformat()}, fresh=True)
+        send_message(chat_id, "Conferma registrata. Il workflow aggiornerà lo stato; non verrà inviato un nuovo post.")
+    else:
+        send_message(chat_id, "Stato cambiato: azione non disponibile.")
+    admin_detail(chat_id, token)
 
 
 def _ora_italiana(dt_utc):
@@ -210,7 +334,7 @@ def show_recap(chat_id):
     try:
         righe, _ = get_all_rows(fresh=True)
         now = datetime.now(timezone.utc)
-        coda = eligible_products(righe, now=now)
+        coda = eligible_products(righe, now=now, hidden=hidden_tokens(get_settings(fresh=True)))
         uncertain = sum(str(r.get("stato") or "").strip().upper() == "IN_PUBBLICAZIONE" for r in righe)
 
         keyboard = {
@@ -475,6 +599,13 @@ def handle_callback_query(callback_query):
     data = callback_query.get("data", "")
     chat_id = callback_query["message"]["chat"]["id"]
     message_id = callback_query["message"]["message_id"]
+
+    if not isinstance(data, str):
+        return
+    if data.startswith("adm_"):
+        answer_callback(callback_id)
+        handle_admin_callback(chat_id, data)
+        return
 
     # --- PULSANTI MENU ---
     if data == "menu_aggiungi":

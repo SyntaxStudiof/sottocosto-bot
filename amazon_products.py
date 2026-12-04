@@ -6,13 +6,17 @@ from dedup_rules import identity, duplicate_reason, date_utc
 from price_rules import parse_eur, discount_percent
 from publication_rules import priority_key
 from security import is_product_url, is_amazon_image
-from sheet_client import get_all_rows
+from sheet_client import get_all_rows, get_settings
+from admin_rules import row_token, hidden_tokens
 
 
-def eligible_products(rows, min_discount=MIN_DISCOUNT_PERCENT, now=None):
+def eligible_products(rows, min_discount=MIN_DISCOUNT_PERCENT, now=None, hidden=None):
     now = now or datetime.now(timezone.utc)
     candidates = {}
+    hidden = hidden or set()
     for row in rows:
+        if row_token(row) in hidden:
+            continue
         if not str(row.get("titolo") or "").strip():
             continue
         if str(row.get("stato") or "").strip().upper() != "APPROVATO":
@@ -38,7 +42,7 @@ def eligible_products(rows, min_discount=MIN_DISCOUNT_PERCENT, now=None):
 
 def pick_next_product(min_discount=MIN_DISCOUNT_PERCENT):
     rows, ws = get_all_rows(fresh=True)
-    candidates = eligible_products(rows, min_discount=min_discount)
+    candidates = eligible_products(rows, min_discount=min_discount, hidden=hidden_tokens(get_settings(fresh=True)))
     if not candidates:
         return None, None
     chosen = candidates[0]
@@ -50,5 +54,6 @@ def pick_next_product(min_discount=MIN_DISCOUNT_PERCENT):
         "image_url": chosen["immagine_url"].strip(),
         "affiliate_link": chosen["link_affiliato"].strip(),
         "expires_at": chosen["scade_il"],
+        "row_token": row_token(chosen),
     }
     return product, (ws, chosen["_row_number"])

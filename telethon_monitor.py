@@ -12,6 +12,7 @@ from utils import clean_title, split_multiple_offers
 from sheet_client import get_state, get_state_json, set_state, set_states, get_all_rows, append_product_row
 from gspread.exceptions import APIError
 from config import AUTO_APPROVAL_ENABLED, DEDUP_ORE, MIN_DISCOUNT_PERCENT
+from admin_rules import MONITOR_KEY, paused
 from dedup_rules import duplicate_reason, proposal_id, proposal_key, repeated_proposal
 from security import is_product_url, fetch_product_page
 from urllib.parse import urlsplit
@@ -272,12 +273,18 @@ def process_channel(client, channel_username, righe):
 def main():
     total_offers_found = 0
     reset_scan_budget()
+    if paused(get_state(MONITOR_KEY, fresh=True)):
+        print('Monitor sospeso dal proprietario')
+        return
 
     righe, _ = get_all_rows(fresh=True)
     failed_channels = []
 
     with TelegramClient(StringSession(SESSION_STRING), API_ID, API_HASH) as client:
         for channel in CHANNELS:
+            if paused(get_state(MONITOR_KEY, fresh=True)):
+                print('Monitor sospeso; scansione interrotta tra canali')
+                return
             try:
                 offers_found = process_channel(client, channel, righe)
                 total_offers_found += offers_found

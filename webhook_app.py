@@ -55,7 +55,7 @@ def webhook():
                 return "", 200
             chat_id = message.get("chat", {}).get("id")
 
-            if text == "/start":
+            if text in ("/start", "/menu"):
                 handle_start(chat_id)
             elif text == "/annulla":
                 handle_cancel(chat_id)
