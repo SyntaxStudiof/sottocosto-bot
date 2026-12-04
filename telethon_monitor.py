@@ -201,6 +201,7 @@ def process_channel(client, channel_username, righe, stats):
 
                 # --- Tentativo di approvazione automatica con HTML già scaricato ---
                 auto_done = False
+                append_attempted = False
                 if AUTO_APPROVAL_ENABLED and image and title_cleaned:
                     try:
                         dati = dict(parsed)
@@ -232,6 +233,7 @@ def process_channel(client, channel_username, righe, stats):
                                 "scade_il": (now_auto + timedelta(hours=6)).isoformat(),
                                 "pubblicato_il": "",
                             }
+                            append_attempted = True
                             append_product_row(product_row)
                             righe.append(product_row)
                             auto_done = True
@@ -245,7 +247,11 @@ def process_channel(client, channel_username, righe, stats):
                     except APIError:
                         raise
                     except Exception as e:
-                        print(f"[auto] Errore pipeline: {type(e).__name__}")
+                        if append_attempted and not auto_done:
+                            # On uncertain append, stop. Next scan reads the actual rows
+                            # before deciding whether this product can be proposed again.
+                            raise
+                        print(f"[auto] Errore pipeline o notifica: {type(e).__name__}")
 
                 if auto_done:
                     remember(candidate_id)

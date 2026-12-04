@@ -63,7 +63,11 @@ def send_message(chat_id, text, reply_markup=None, parse_mode=None):
         data["reply_markup"] = reply_markup
     if parse_mode:
         data["parse_mode"] = parse_mode
-    return requests.post(f"{API_URL}/sendMessage", data=data, timeout=15)
+    response = requests.post(f"{API_URL}/sendMessage", data=data, timeout=15)
+    response.raise_for_status()
+    if not response.json().get("ok"):
+        raise RuntimeError("Telegram non ha confermato il messaggio")
+    return response
 
 
 def answer_callback(callback_id, text=""):
@@ -447,8 +451,13 @@ def handle_menu_aggiungi(chat_id):
 def handle_pending_link(chat_id, text):
     state = get_state_json(_pending_key(chat_id))
     if state.get("waiting_for_link"):
+        if not is_product_url(text.strip()):
+            send_message(chat_id, "Mandami un link Amazon.it valido oppure usa /annulla.")
+            return True
         delete_state(_pending_key(chat_id))
         handle_aggiungi(chat_id, text)
+        if not get_state_json(_pending_key(chat_id)):
+            set_state_json(_pending_key(chat_id), {"waiting_for_link": True})
         return True
     return False
 
