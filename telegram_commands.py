@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from bs4 import BeautifulSoup
 
 from config import TELEGRAM_BOT_TOKEN, TELEGRAM_CHANNEL_ID, AUTO_APPROVAL_ENABLED, AFFILIATE_TAG
-from security import is_product_url, is_amazon_image, fetch_product_page, is_asin
+from security import is_product_url, is_amazon_image, fetch_product_page, is_asin, resolve_product_link
 from urllib.parse import urlsplit
 from offer_images import lookup_authorized_image
 from price_rules import parse_eur, format_eur, discount_percent
@@ -92,10 +92,8 @@ def delete_message(chat_id, message_id):
 
 
 def resolve_and_extract_asin(link):
-    final_url, html = fetch_product_page(link, headers=HEADERS, timeout=20)
-    match = re.search(r"/(?:dp|gp/product|gp/aw/d)/([A-Z0-9]{10})(?:/|$)", urlsplit(final_url).path, re.ASCII)
-    asin = match.group(1) if match else ""
-    return asin, html, final_url
+    asin, final_url = resolve_product_link(link)
+    return asin, "", final_url
 
 
 def extract_title(html):
@@ -435,7 +433,7 @@ def show_recap(chat_id):
         )
 
     except Exception as e:
-        send_message(chat_id, f"❌ Errore nel recupero della coda: {str(e)[:100]}")
+        send_message(chat_id, "❌ Errore nel recupero della coda. Riprova.")
 
 
 def handle_menu_aggiungi(chat_id):
@@ -477,11 +475,16 @@ def finalize(chat_id):
     prezzo_scontato = state.get("prezzo_scontato", "")
     prezzo_pieno = state.get("prezzo_pieno", "")
 
-    if not is_asin(asin) or not is_product_url(link) or not is_amazon_image(immagine):
+    if not is_asin(asin) or identity(None, link) != asin or not is_product_url(link) or not is_amazon_image(immagine):
         send_message(chat_id, "❌ Dati prodotto non validi. Ricomincia con /aggiungi.")
         delete_state(_pending_key(chat_id))
         return
 
+    if not isinstance(titolo, str) or not 6 <= len(titolo.strip()) <= 200 or any(ord(c) < 32 for c in titolo):
+        state["queue"] = ["titolo"]
+        set_state_json(_pending_key(chat_id), state)
+        send_message(chat_id, "Titolo non valido: inserisci da 6 a 200 caratteri su una riga.")
+        return
     prezzo_scontato_f = parse_eur(prezzo_scontato)
     prezzo_pieno_f = parse_eur(prezzo_pieno)
     sconto_percento = discount_percent(prezzo_scontato_f, prezzo_pieno_f)
@@ -509,6 +512,9 @@ def finalize(chat_id):
         )
         if not already_saved:
             expires = now + timedelta(hours=6)
+            if expires <= datetime.now(timezone.utc):
+                send_message(chat_id, "Bozza scaduta: verifica nuovamente i prezzi con /annulla e /aggiungi.")
+                return
             if state.get("fonte") == "fonte_autorizzata":
                 source_expiry = date_utc(state.get("source_expiry"))
                 if not source_expiry or source_expiry <= datetime.now(timezone.utc):
@@ -565,7 +571,7 @@ def handle_aggiungi(chat_id, args):
     if not is_asin(asin):
         send_message(chat_id, "❌ Link prodotto Amazon.it non valido.")
         return
-    titolo = extract_title(html)
+    titolo = ""  # Owner supplies title; no unauthorized page extraction.
     immagine = lookup_authorized_image(asin) or ""
     link_con_tag = f"https://www.amazon.it/dp/{asin}?tag={AFFILIATE_TAG}"
     # Manual link entry requires owner-confirmed price data. No page-price guessing.
@@ -622,6 +628,10 @@ def handle_pending_reply(chat_id, text):
 
     current_field = queue[0]
     value = text.strip()
+
+    if current_field == "titolo" and (not 6 <= len(value) <= 200 or any(ord(c) < 32 for c in value)):
+        send_message(chat_id, "Inserisci un titolo da 6 a 200 caratteri su una sola riga.")
+        return True
 
     if current_field in ("prezzo_scontato", "prezzo_pieno"):
         number = parse_eur(value)

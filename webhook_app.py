@@ -1,11 +1,14 @@
 import os
-import traceback
+import logging
+import threading
 
 import requests
 from flask import Flask, request
 
 from config import TELEGRAM_BOT_TOKEN
 from security import owner_update, valid_webhook_secret
+from webhook_guard import expected_secret, reserve_update, JOURNAL_KEY
+from sheet_client import get_state, set_states
 from telegram_commands import (
     handle_aggiungi,
     handle_pending_reply,
@@ -21,6 +24,8 @@ app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 256 * 1024
 
 OWNER_CHAT_ID = os.environ.get("TELEGRAM_OWNER_CHAT_ID", "")
+log = logging.getLogger(__name__)
+_UPDATE_LOCK = threading.Lock()
 
 
 def _notify_owner_error(err_text):
@@ -37,48 +42,56 @@ def _notify_owner_error(err_text):
         pass
 
 
+def _dispatch(update):
+    if "callback_query" in update:
+        handle_callback_query(update["callback_query"])
+        return
+    message = update["message"]
+    text = message.get("text") or ""
+    if not isinstance(text, str) or not text:
+        return
+    chat_id = message["chat"]["id"]
+    if text in ("/start", "/menu"):
+        handle_start(chat_id)
+    elif text == "/statistiche":
+        show_statistics(chat_id)
+    elif text == "/annulla":
+        handle_cancel(chat_id)
+    elif text == "/riprova":
+        handle_retry(chat_id)
+    elif text == "/aggiungi" or text.startswith("/aggiungi "):
+        handle_aggiungi(chat_id, text[len("/aggiungi"):].strip())
+    elif text.startswith("/"):
+        return  # Unknown commands must not become a title, price or link.
+    elif not handle_pending_link(chat_id, text):
+        handle_pending_reply(chat_id, text)
+
+
 @app.route("/webhook", methods=["POST"])
 def webhook():
-    secret = os.environ.get("TELEGRAM_WEBHOOK_SECRET", "")
-    if not valid_webhook_secret(secret, request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")):
+    if not valid_webhook_secret(expected_secret(os.environ), request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")):
         return "", 403
     update = request.get_json(silent=True)
     if not owner_update(update, OWNER_CHAT_ID):
         return "", 200
-
-    try:
-        if "callback_query" in update:
-            handle_callback_query(update["callback_query"])
-        else:
-            message = update.get("message", {})
-            text = message.get("text") or ""
-            if not isinstance(text, str):
+    if type(update.get("update_id")) is not int or update["update_id"] < 0:
+        return "", 400
+    # Deploy with one Render worker and Telegram max_connections=1.
+    with _UPDATE_LOCK:
+        try:
+            journal = reserve_update(get_state(JOURNAL_KEY, fresh=True), update["update_id"])
+            if journal is None:
                 return "", 200
-            chat_id = message.get("chat", {}).get("id")
-
-            if text in ("/start", "/menu"):
-                handle_start(chat_id)
-            elif text == "/statistiche":
-                show_statistics(chat_id)
-            elif text == "/annulla":
-                handle_cancel(chat_id)
-            elif text == "/riprova":
-                handle_retry(chat_id)
-            elif text.startswith("/aggiungi"):
-                args = text[len("/aggiungi"):].strip()
-                handle_aggiungi(chat_id, args)
-            elif chat_id:
-                # Prima prova se è un link mandato dopo aver cliccato "Aggiungi offerta"
-                if not handle_pending_link(chat_id, text):
-                    # Altrimenti è una risposta al flusso interattivo
-                    handle_pending_reply(chat_id, text)
-
-    except Exception:
-        err = traceback.format_exc()
-        print(err)
-        _notify_owner_error(err)
-
-    # Conferma gli update autenticati per evitare retry indesiderati.
+            set_states({JOURNAL_KEY: journal}, fresh=True)
+        except Exception as exc:
+            log.warning("Impossibile riservare update (%s)", type(exc).__name__)
+            return "", 503
+        try:
+            _dispatch(update)
+        except Exception as exc:
+            # Never emit raw exception text, request URLs, tracebacks or tokens.
+            log.error("Gestione update non confermata (%s)", type(exc).__name__)
+            _notify_owner_error("Operazione non confermata. Controlla lo stato e usa /riprova se appropriato.")
     return "", 200
 
 

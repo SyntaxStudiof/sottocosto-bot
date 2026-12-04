@@ -1,31 +1,31 @@
+"""Expiry maintenance, serialized with the publisher by GitHub Actions."""
 from datetime import datetime, timezone
-
+import os
+from dedup_rules import date_utc
 from sheet_client import get_all_rows, mark_row
 
 
+def expiry_context(env):
+    return (env.get("GITHUB_ACTIONS") == "true" and env.get("GITHUB_REF") == "refs/heads/main"
+            and env.get("GITHUB_WORKFLOW") == "Controlla prodotti scaduti"
+            and env.get("GITHUB_EVENT_NAME") in {"schedule", "workflow_dispatch"})
+
+
 def controlla_scaduti():
+    if not expiry_context(os.environ):
+        return 0
     righe, ws = get_all_rows(fresh=True)
-    ora_adesso = datetime.now(timezone.utc)
-    trovati = 0
-
-    for riga in righe:
-        stato = riga.get("stato")
-        scade_il = riga.get("scade_il")
-
-        if stato == "APPROVATO" and scade_il:
-            try:
-                data_scadenza = datetime.fromisoformat(scade_il)
-            except ValueError:
-                # data scritta in modo strano, la saltiamo invece di far crashare tutto
-                print(f"Data non valida per '{riga.get('titolo')}': {scade_il}")
-                continue
-
-            if data_scadenza < ora_adesso:
-                mark_row(ws, riga["_row_number"], "SCADUTO")
-                print(f"Segnato come SCADUTO: {riga.get('titolo')}")
-                trovati += 1
-
-    print(f"Fatto. Prodotti scaduti trovati: {trovati}")
+    now = datetime.now(timezone.utc)
+    count = 0
+    for row in righe:
+        if str(row.get("stato") or "").strip().upper() not in {"APPROVATO", "NUOVO"}:
+            continue
+        expiry = date_utc(row.get("scade_il"))
+        if expiry is not None and expiry <= now:
+            mark_row(ws, row["_row_number"], "SCADUTO")
+            count += 1
+    print(f"Prodotti scaduti: {count}")
+    return count
 
 
 if __name__ == "__main__":

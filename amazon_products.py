@@ -32,7 +32,9 @@ def eligible_products(rows, min_discount=MIN_DISCOUNT_PERCENT, now=None, hidden=
         if discount is None or discount < min_discount:
             continue
         asin = identity(row.get("ASIN"), row.get("link_affiliato"))
-        if not asin or duplicate_reason(asin, row.get("prezzo"), rows, hours=DEDUP_ORE, now=now, include_queue=False):
+        if not asin or identity(None, row.get("link_affiliato")) != asin:
+            continue
+        if duplicate_reason(asin, row.get("prezzo"), rows, hours=DEDUP_ORE, now=now, include_queue=False):
             continue
         previous = candidates.get(asin)
         if previous is None or (parse_eur(row["prezzo"]), priority_key(row, now)) < (parse_eur(previous["prezzo"]), priority_key(previous, now)):

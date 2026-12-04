@@ -58,8 +58,7 @@ def _http_get(url: str, timeout: int = 10) -> Optional[bytes]:
 def extract_asin(url: str) -> Optional[str]:
     if not is_product_url(url):
         return None
-    m = ASIN_RE.search(urlsplit(url).path)
-    return m.group(1).upper() if m else None
+    return identity(None, url)
 
 
 def resolve_short_link(url: str) -> Optional[str]:

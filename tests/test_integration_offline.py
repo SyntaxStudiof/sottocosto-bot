@@ -10,7 +10,10 @@ from admin_rules import PAUSE_KEY
 class WebhookTests(unittest.TestCase):
     def setUp(self):
         self.client = webhook_app.app.test_client()
-        self.update = {"message": {"chat": {"id": 123, "type": "private"},
+        self.addCleanup(patch.stopall)
+        patch.object(webhook_app, "get_state", return_value="").start()
+        patch.object(webhook_app, "set_states").start()
+        self.update = {"update_id": 12345, "message": {"chat": {"id": 123, "type": "private"},
                                    "from": {"id": 123, "is_bot": False},
                                    "text": "/start"}}
 

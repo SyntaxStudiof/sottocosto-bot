@@ -19,7 +19,7 @@ from source_rules import channels_enabled
 from sheet_client import get_settings
 from collections import Counter
 from dedup_rules import duplicate_reason, proposal_id, proposal_key, repeated_proposal
-from security import is_product_url, fetch_product_page
+from security import is_product_url, fetch_product_page, resolve_product_link
 from urllib.parse import urlsplit
 from price_rules import explicit_offer_prices, format_eur, normalize_offer_prices, discount_percent
 from offer_images import lookup_authorized_image
@@ -66,11 +66,9 @@ def _run_async(coro, timeout=90):
 
 def resolve_and_extract_asin(link):
     try:
-        final_url, html = fetch_product_page(link, headers=HEADERS, timeout=10)
-        match = re.search(r"/(?:dp|gp/product|gp/aw/d)/([A-Z0-9]{10})(?:/|$)", urlsplit(final_url).path, re.ASCII)
-        asin = match.group(1) if match else ""
-        return asin, html, final_url
-    except:
+        asin, final_url = resolve_product_link(link)
+        return asin, "", final_url
+    except (ValueError, requests.RequestException):
         return "", "", link
 
 

@@ -5,9 +5,18 @@ on:
     - cron: '0 2 * * *'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: sottocosto-single-publisher
+  cancel-in-progress: false
+
 jobs:
   controlla:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Scarica il codice
         uses: actions/checkout@v4

@@ -29,8 +29,8 @@ async def _send_and_record(product, sheet_ref):
         stamp = now_iso()
         mark_row(ws, row_number, stato="PUBBLICATO", extra_updates={"pubblicato_il": stamp})
         set_state(ULTIMA_PUBBLICAZIONE_KEY, stamp)
-    except Exception:
-        log.exception("Invio o conferma non riusciti: verificare IN_PUBBLICAZIONE")
+    except Exception as exc:
+        log.error("Invio o conferma non riusciti (%s): verificare IN_PUBBLICAZIONE", type(exc).__name__)
         raise
 
 
@@ -101,9 +101,9 @@ async def main():
     try:
         sent = await pubblica_prodotto()
         counts["sent" if sent else "skipped"] = 1
-    except Exception:
+    except Exception as exc:
         counts["errors"] = 1
-        raise
+        raise RuntimeError("Pubblicazione non confermata: " + type(exc).__name__) from None
     finally:
         record_run("publish", started, identifier, counts)
 
