@@ -10,6 +10,7 @@ from publication_rules import in_window, cooldown_ready, publisher_context
 from telegram_poster import post_product
 from sheet_client import mark_row, now_iso, get_state, set_state, get_settings, get_all_rows, set_states
 from admin_rules import PAUSE_KEY, CONFIRM_PREFIX, paused, hidden_tokens, find_unique_row, can_confirm, parse_confirmation
+from report_store import record_run, run_id
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 log = logging.getLogger("amazon_bot")
@@ -92,7 +93,19 @@ async def pubblica_prodotto():
 
 
 async def main():
-    await pubblica_prodotto()
+    if not publisher_context(os.environ):
+        log.warning("Avvio non autorizzato; nessuna statistica scritta")
+        return
+    started, identifier = datetime.now(timezone.utc), run_id()
+    counts = {"runs": 1}
+    try:
+        sent = await pubblica_prodotto()
+        counts["sent" if sent else "skipped"] = 1
+    except Exception:
+        counts["errors"] = 1
+        raise
+    finally:
+        record_run("publish", started, identifier, counts)
 
 
 if __name__ == "__main__":

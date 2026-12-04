@@ -13,6 +13,8 @@ from sheet_client import get_state, get_state_json, set_state, set_states, get_a
 from gspread.exceptions import APIError
 from config import AUTO_APPROVAL_ENABLED, DEDUP_ORE, MIN_DISCOUNT_PERCENT
 from admin_rules import MONITOR_KEY, paused
+from report_store import record_run, run_id
+from collections import Counter
 from dedup_rules import duplicate_reason, proposal_id, proposal_key, repeated_proposal
 from security import is_product_url, fetch_product_page
 from urllib.parse import urlsplit
@@ -125,7 +127,7 @@ def send_proposal(candidate_id, testo_originale, link, prezzo_scontato, prezzo_o
         raise RuntimeError("Telegram non ha confermato la proposta")
 
 
-def process_channel(client, channel_username, righe):
+def process_channel(client, channel_username, righe, stats):
     last_id_key = f"monitor_lastid_{channel_username}"
     last_id = int(get_state(last_id_key, "0") or "0")
     max_id_seen = last_id
@@ -149,6 +151,7 @@ def process_channel(client, channel_username, righe):
         else:
             messages = reversed(list(client.iter_messages(channel_username, limit=20)))
         for message in messages:
+            stats['messages'] += 1
 
             message_date = message.date.replace(tzinfo=timezone.utc)
             if message_date < now - timedelta(hours=24):
@@ -166,6 +169,7 @@ def process_channel(client, channel_username, righe):
                 product_link = find_product_link(single_offer_text)
                 if not product_link:
                     continue
+                stats['candidates'] += 1
                 asin = identity(None, product_link)
                 html_page = ""
                 if not asin:
@@ -180,10 +184,12 @@ def process_channel(client, channel_username, righe):
                     reason = duplicate_reason(asin, current, righe, hours=DEDUP_ORE)
                     if reason:
                         print(f"[dedup] {candidate_id}: {reason}")
+                        stats["duplicates"] += 1
                         remember(candidate_id)
                         continue
                     key = proposal_key(asin)
                     if repeated_proposal(get_state_json(key), current, hours=DEDUP_ORE):
+                        stats['duplicates'] += 1
                         remember(candidate_id)
                         continue
 
@@ -228,6 +234,7 @@ def process_channel(client, channel_username, righe):
                             append_product_row(product_row)
                             righe.append(product_row)
                             auto_done = True
+                            stats['auto'] += 1
                             requests.post(f"{BOT_API_URL}/sendMessage", data={
                                 "chat_id": OWNER_CHAT_ID,
                                 "text": f"🤖 Auto-approvata: {dati['titolo']}\n💰 {dati['prezzo_scontato_eur']}€ invece di {dati['prezzo_pieno_eur']}€ (−{dati['sconto_percent']}%)",
@@ -254,6 +261,7 @@ def process_channel(client, channel_username, righe):
                 })
 
                 send_proposal(candidate_id, title_cleaned, product_link, prezzo_scontato, prezzo_originale)
+                stats['proposals'] += 1
                 if asin:
                     set_state(proposal_key(asin), json.dumps({"at": datetime.now(timezone.utc).isoformat(), "price": prezzo_scontato}))
                 remember(candidate_id)
@@ -270,11 +278,11 @@ def process_channel(client, channel_username, righe):
     return offers_found_here
 
 
-def main():
+def _scan(stats):
     total_offers_found = 0
-    reset_scan_budget()
     if paused(get_state(MONITOR_KEY, fresh=True)):
         print('Monitor sospeso dal proprietario')
+        stats['paused'] += 1
         return
 
     righe, _ = get_all_rows(fresh=True)
@@ -284,15 +292,16 @@ def main():
         for channel in CHANNELS:
             if paused(get_state(MONITOR_KEY, fresh=True)):
                 print('Monitor sospeso; scansione interrotta tra canali')
+                stats['paused'] += 1
                 return
             try:
-                offers_found = process_channel(client, channel, righe)
+                offers_found = process_channel(client, channel, righe, stats)
                 total_offers_found += offers_found
             except Exception as e:
-                print(f"Errore su {channel}: {type(e).__name__}: {e}")
+                print(f"Errore su {channel}: {type(e).__name__}")
+                stats["channel_errors"] += 1
                 failed_channels.append(channel)
 
-    print("[ai_stats] " + json.dumps(scan_stats(), ensure_ascii=False))
     if failed_channels:
         raise RuntimeError("Scansione incompleta: " + ", ".join(failed_channels))
 
@@ -301,6 +310,22 @@ def main():
             "chat_id": OWNER_CHAT_ID,
             "text": "🔍 Scansione completata: nessuna nuova offerta trovata in tutti i canali."
         })
+
+
+def main():
+    started, identifier = datetime.now(timezone.utc), run_id()
+    stats = Counter(scans=1)
+    reset_scan_budget()
+    try:
+        _scan(stats)
+    except Exception:
+        stats["errors"] += 1
+        raise
+    finally:
+        ai = scan_stats()
+        stats.update({k: ai.get(k, 0) for k in ("ai_calls", "ai_errors", "ai_selected", "local")})
+        print("[scan_stats] " + json.dumps(dict(stats), ensure_ascii=False))
+        record_run("monitor", started, identifier, stats)
 
 
 if __name__ == "__main__":

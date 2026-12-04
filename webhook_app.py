@@ -14,6 +14,7 @@ from telegram_commands import (
     handle_pending_link,
     handle_cancel,
     handle_retry,
+    show_statistics,
 )
 
 app = Flask(__name__)
@@ -57,6 +58,8 @@ def webhook():
 
             if text in ("/start", "/menu"):
                 handle_start(chat_id)
+            elif text == "/statistiche":
+                show_statistics(chat_id)
             elif text == "/annulla":
                 handle_cancel(chat_id)
             elif text == "/riprova":

@@ -18,6 +18,7 @@ from offer_metadata import classify
 from amazon_products import eligible_products
 from admin_rules import PAUSE_KEY, MONITOR_KEY, HIDE_PREFIX, CONFIRM_PREFIX, paused, hidden_tokens, row_token, find_unique_row, page_items, can_hide, can_confirm, status
 from telegram_poster import format_message
+from report_rules import summarize, format_report, DISCARD_PREFIX
 from auto_approval import extract_asin
 from sheet_client import get_state, set_state, delete_state, delete_states, get_state_json, set_state_json, append_product_row, get_all_rows, get_settings, set_states
 from auto_approval import arricchisci_dati, valida_offerta, prodotti_recenti_dal_foglio
@@ -211,7 +212,8 @@ def handle_start(chat_id):
            [_button("▶ Riprendi post" if pub else "⏸ Pausa post", "adm_pub_on" if pub else "adm_pub_off")],
            [_button("▶ Riprendi monitor" if mon else "⏸ Pausa monitor", "adm_mon_on" if mon else "adm_mon_off")],
            [_button("⚠ Invii incerti", "adm_uncertain_0"), _button("📦 Escluse", "adm_hidden_0")],
-           [_button("📊 Riepilogo", "menu_recap"), _button("🔄 Aggiorna", "menu_back")]])
+           [_button("📊 Statistiche", "adm_stats_1"), _button("📋 Riepilogo", "menu_recap")],
+           [_button("🔄 Aggiorna", "menu_back")]])
 
 
 def show_admin_list(chat_id, kind, page=0):
@@ -270,7 +272,19 @@ def admin_detail(chat_id, token):
     _menu(chat_id, text[:3500], buttons)
 
 
+def show_statistics(chat_id, days=1):
+    rows, _ = get_all_rows(fresh=True)
+    settings = get_settings(fresh=True)
+    report = summarize(rows, settings, datetime.now(timezone.utc), days)
+    _menu(chat_id, format_report(report),
+          [[_button("Oggi", "adm_stats_1"), _button("Ultimi 7 giorni", "adm_stats_7")],
+           [_button("🔙 Menu", "menu_back")]])
+
+
 def handle_admin_callback(chat_id, data):
+    if data in ("adm_stats_1", "adm_stats_7"):
+        show_statistics(chat_id, int(data[-1]))
+        return
     toggles = {"adm_pub_on": (PAUSE_KEY, "0"), "adm_pub_off": (PAUSE_KEY, "1"),
                "adm_mon_on": (MONITOR_KEY, "0"), "adm_mon_off": (MONITOR_KEY, "1")}
     if data in toggles:
@@ -696,8 +710,18 @@ def handle_callback_query(callback_query):
 
     elif data.startswith("scarta_"):
         candidate_id = data[len("scarta_"):]
+        if not re.fullmatch(r"[A-Za-z0-9_]{1,56}", candidate_id):
+            answer_callback(callback_id, "Candidato non valido.")
+            return
+        settings = get_settings(fresh=True)
+        if not settings.get(f"pending_candidate_link_{candidate_id}"):
+            answer_callback(callback_id, "Candidato già gestito.")
+            return
         if get_state_json(_pending_key(chat_id)).get("candidate_id") == candidate_id:
             delete_state(_pending_key(chat_id))
-        delete_states([f"pending_candidate_{campo}_{candidate_id}" for campo in ("link", "testo", "prezzo_scontato", "prezzo_originale", "creato_il")])
+        updates = {f"pending_candidate_{campo}_{candidate_id}": "" for campo in ("link", "testo", "prezzo_scontato", "prezzo_originale", "creato_il")}
+        key = DISCARD_PREFIX + candidate_id
+        updates[key] = settings.get(key) or datetime.now(timezone.utc).isoformat()
+        set_states(updates, fresh=True)
         answer_callback(callback_id, "Scartato.")
         edit_message(chat_id, message_id, "❌ Scartato.")

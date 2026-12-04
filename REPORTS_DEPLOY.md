@@ -1,0 +1,7 @@
+# Fase 9 - statistiche operative
+
+Il menu Statistiche e /statistiche mostrano oggi o ultimi 7 giorni di calendario (Europe/Rome, giorno corrente parziale). Le pubblicazioni e inserimenti sono ricavati dalle date delle righe esistenti; scadute senza pubblicazione da stato e data scadenza; invii incerti ed escluse sono una fotografia attuale. Gli scarti manuali vengono registrati da questo rilascio, una volta per candidato. Nessuna ricostruzione inventata degli eventi storici. Le categorie sono calcolate dal titolo.
+
+Contatori monitor e publisher in Config, una chiave per giorno per esecutore, con record per run ID/attempt. I contatori misurano tentativi operativi, non prodotti unici: retry o fallimenti parziali possono alterare il confronto con il foglio. I giorni con dati non garantiscono copertura completa; errori di persistenza sono riportati nei log senza trasformare un invio riuscito in fallimento. Non ci sono dati su click, acquisti, commissioni o costo effettivo API. Nessuna nuova chiave segreta, servizio o colonna. Nessun report automatico in chat: consultazione su richiesta.
+
+Monitor serializzato in GitHub e limitato al branch main. Non attivare i workflow produttivi per il collaudo. Registri giornalieri limitati a 45000 caratteri; il foglio cresce nel tempo, non viene cancellato nulla automaticamente. I record di scarto e gli indici vanno inclusi in un futuro piano di archiviazione. Verificare webhook, fonti autorizzate, quote e test completi prima del rilascio.

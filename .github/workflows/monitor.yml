@@ -5,8 +5,16 @@ on:
     - cron: '*/20 * * * *'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: sottocosto-single-monitor
+  cancel-in-progress: false
+
 jobs:
   monitor:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - name: Scarica il codice
