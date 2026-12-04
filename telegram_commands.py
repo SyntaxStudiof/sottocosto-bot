@@ -14,6 +14,7 @@ from price_rules import parse_eur, format_eur, discount_percent
 from config import MIN_DISCOUNT_PERCENT, DEDUP_ORE
 from dedup_rules import duplicate_reason, identity, date_utc
 from publication_rules import ITALY
+from offer_metadata import classify
 from amazon_products import eligible_products
 from auto_approval import extract_asin
 from sheet_client import get_state, set_state, delete_state, delete_states, get_state_json, set_state_json, append_product_row, get_all_rows
@@ -247,7 +248,8 @@ def show_recap(chat_id):
             except Exception:
                 scade_fmt = "—"
             parti.append("")
-            parti.append(f"<b>{i}.</b> {titolo}")
+            categoria = html_module.escape(classify(r.get("titolo")))
+            parti.append(f"<b>{i}.</b> {titolo} · {categoria}")
             expiry = date_utc(r.get("scade_il"))
             urgent = " · ⏳ Priorità" if expiry and expiry - now <= timedelta(hours=1) else ""
             parti.append(f"💰 {prezzo} € · −{sconto}% · ⏰ {scade_fmt}{urgent}")

@@ -203,7 +203,7 @@ def valida_offerta(dati: Dict[str, Any], righe_recenti) -> Tuple[bool, List[str]
     
     if not AUTO_APPROVAL_ENABLED:
         motivi.append("auto-approvazione disabilitata")
-    if len((dati.get("titolo") or "").strip()) < 6:
+    if not clean_title(dati.get("titolo") or ""):
         motivi.append("titolo mancante o troppo corto")
     
     asin = identity(dati.get("asin"), dati.get("link_affiliato"))
@@ -230,8 +230,9 @@ async def processa_testo_offerta(
 ) -> Dict[str, Any]:
     from ai_offer_parser import parse_offerta_da_testo
 
-    dati = await parse_offerta_da_testo(testo)
-    dati = await asyncio.to_thread(arricchisci_dati, dati)
+    dati = await parse_offerta_da_testo(testo, allow_ai=False)
+    dati["link_affiliato"] = build_affiliate_link(dati.get("asin"))
+    dati["immagine_url"] = await asyncio.to_thread(lookup_authorized_image, dati.get("asin"))
     righe_recenti = prodotti_recenti_dal_foglio(righe_foglio)
     ok, motivi = valida_offerta(dati, righe_recenti)
     return {"auto_approvata": ok, "motivi": motivi, "dati": dati, "fonte": fonte}

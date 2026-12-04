@@ -11,12 +11,15 @@ from telethon.sessions import StringSession
 from utils import clean_title, split_multiple_offers
 from sheet_client import get_state, get_state_json, set_state, set_states, get_all_rows, append_product_row
 from gspread.exceptions import APIError
-from config import AUTO_APPROVAL_ENABLED, DEDUP_ORE
+from config import AUTO_APPROVAL_ENABLED, DEDUP_ORE, MIN_DISCOUNT_PERCENT
 from dedup_rules import duplicate_reason, proposal_id, proposal_key, repeated_proposal
 from security import is_product_url, fetch_product_page
 from urllib.parse import urlsplit
-from price_rules import explicit_offer_prices, format_eur, normalize_offer_prices
-from ai_offer_parser import parse_offerta_da_testo
+from price_rules import explicit_offer_prices, format_eur, normalize_offer_prices, discount_percent
+from offer_images import lookup_authorized_image
+from offer_metadata import classify
+from dedup_rules import identity
+from ai_offer_parser import parse_offerta_da_testo, reset_scan_budget, scan_stats
 from auto_approval import arricchisci_dati_da_html, valida_offerta, prodotti_recenti_dal_foglio
 
 API_ID = int(os.environ["TELEGRAM_API_ID"])
@@ -103,7 +106,8 @@ def send_proposal(candidate_id, testo_originale, link, prezzo_scontato, prezzo_o
             {"text": "❌ Scarta", "callback_data": f"scarta_{candidate_id}"},
         ]]
     }
-    testo = f"🆕 Offerta trovata:\n\n{testo_originale[:400]}\n\n"
+    titolo = testo_originale[:400] or "Titolo da verificare"
+    testo = f"🆕 Offerta trovata:\n\n{titolo}\n\n📂 {classify(testo_originale)}\n"
     testo += f"🔗 {link}\n"
     if prezzo_scontato:
         testo += f"💰 Prezzo scontato: {prezzo_scontato}€\n"
@@ -161,7 +165,10 @@ def process_channel(client, channel_username, righe):
                 product_link = find_product_link(single_offer_text)
                 if not product_link:
                     continue
-                asin, html_page, _ = resolve_and_extract_asin(product_link)
+                asin = identity(None, product_link)
+                html_page = ""
+                if not asin:
+                    asin, html_page, _ = resolve_and_extract_asin(product_link)
 
                 # Reported prices must have explicit labels; ambiguity goes to manual review.
                 current, reference = explicit_offer_prices(single_offer_text)
@@ -179,13 +186,16 @@ def process_channel(client, channel_username, righe):
                         remember(candidate_id)
                         continue
 
-                title_cleaned = clean_title(single_offer_text)
+                discount = discount_percent(current, reference)
+                image = lookup_authorized_image(asin) if AUTO_APPROVAL_ENABLED and asin and discount is not None and discount >= MIN_DISCOUNT_PERCENT else None
+                parsed = _run_async(parse_offerta_da_testo(single_offer_text, allow_ai=bool(image)))
+                title_cleaned = parsed.get("titolo") or ""
 
                 # --- Tentativo di approvazione automatica con HTML già scaricato ---
                 auto_done = False
-                if AUTO_APPROVAL_ENABLED:
+                if AUTO_APPROVAL_ENABLED and image and title_cleaned:
                     try:
-                        dati = _run_async(parse_offerta_da_testo(single_offer_text))
+                        dati = dict(parsed)
                         dati["prezzo_scontato"] = current
                         dati["prezzo_pieno"] = reference
                         normalize_offer_prices(dati)
@@ -194,7 +204,9 @@ def process_channel(client, channel_username, righe):
                         # Do not let AI replace the identity of the resolved product.
                         dati["asin"] = asin or None
                         dati["link_originale"] = product_link
-                        dati = arricchisci_dati_da_html(dati, html_page)
+                        from auto_approval import build_affiliate_link
+                        dati["immagine_url"] = image
+                        dati["link_affiliato"] = build_affiliate_link(asin)
                         ok, motivi = valida_offerta(dati, prodotti_recenti_dal_foglio(righe))
                         if ok:
                             now_auto = datetime.now(timezone.utc)
@@ -259,6 +271,7 @@ def process_channel(client, channel_username, righe):
 
 def main():
     total_offers_found = 0
+    reset_scan_budget()
 
     righe, _ = get_all_rows(fresh=True)
     failed_channels = []
@@ -272,6 +285,7 @@ def main():
                 print(f"Errore su {channel}: {type(e).__name__}: {e}")
                 failed_channels.append(channel)
 
+    print("[ai_stats] " + json.dumps(scan_stats(), ensure_ascii=False))
     if failed_channels:
         raise RuntimeError("Scansione incompleta: " + ", ".join(failed_channels))
 
