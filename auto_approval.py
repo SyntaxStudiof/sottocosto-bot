@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 from bs4 import BeautifulSoup
 from offer_images import lookup_authorized_image
 from price_rules import normalize_offer_prices, discount_percent
+from dedup_rules import duplicate_reason, identity
 
 import config
 from utils import clean_title
@@ -190,62 +191,26 @@ def arricchisci_dati_da_html(dati: Dict[str, Any], html: str) -> Dict[str, Any]:
     return res
 
 
-def prodotti_recenti_dal_foglio(righe: List[Dict[str, Any]], ore: int = DEDUP_ORE) -> Tuple[Set[str], Set[str]]:
-    """Ritorna (set_asin, set_link_affiliato) per prodotti negli ultimi `ore` ore.
-    
-    Include TUTTI gli stati (NUOVO, APPROVATO, PUBBLICATO, SCADUTO) per evitare duplicati.
-    """
-    asin_set: Set[str] = set()
-    link_set: Set[str] = set()
-    soglia = datetime.now(timezone.utc) - timedelta(hours=ore)
-    
-    for r in righe:
-        # Controlla timestamp
-        try:
-            dt = datetime.fromisoformat((r.get("aggiunto_il") or "").replace("Z", "+00:00"))
-            if dt < soglia:
-                continue
-        except Exception:
-            continue
-        
-        # Aggiungi ASIN al set
-        asin = (r.get("ASIN") or "").strip().upper()
-        if asin:
-            asin_set.add(asin)
-        
-        # Aggiungi link affiliato normalizzato al set
-        link = (r.get("link_affiliato") or "").strip()
-        if link:
-            # Estrai ASIN dal link per normalizzare
-            link_asin = extract_asin(link)
-            if link_asin:
-                asin_set.add(link_asin.upper())
-            else:
-                link_set.add(link)
-    
-    return asin_set, link_set
+def prodotti_recenti_dal_foglio(righe: List[Dict[str, Any]], ore: int = DEDUP_ORE):
+    # Keep price and status history, rather than throwing them away in a set.
+    return (righe, ore)
 
 
-def valida_offerta(dati: Dict[str, Any], righe_recenti: Tuple[Set[str], Set[str]]) -> Tuple[bool, List[str]]:
+def valida_offerta(dati: Dict[str, Any], righe_recenti) -> Tuple[bool, List[str]]:
     """Regole d'oro per l'approvazione automatica. Restituisce (ok, motivi)."""
     motivi: List[str] = []
-    asin_set, link_set = righe_recenti
+    rows, hours = righe_recenti
     
     if not AUTO_APPROVAL_ENABLED:
         motivi.append("auto-approvazione disabilitata")
     if len((dati.get("titolo") or "").strip()) < 6:
         motivi.append("titolo mancante o troppo corto")
     
-    # Controllo duplicati: ASIN o link già presente
-    asin = (dati.get("asin") or "").upper()
-    if asin and asin in asin_set:
-        motivi.append(f"duplicato (ASIN {asin} già presente negli ultimi {DEDUP_ORE}h)")
-    elif not asin:
-        # Se manca ASIN, controlla il link affiliato
-        link = (dati.get("link_affiliato") or "").strip()
-        if link and link in link_set:
-            motivi.append("duplicato (link già presente)")
-    
+    asin = identity(dati.get("asin"), dati.get("link_affiliato"))
+    reason = duplicate_reason(asin, dati.get("prezzo_scontato"), rows, hours=hours)
+    if reason:
+        motivi.append(reason)
+
     if not dati.get("link_affiliato"):
         motivi.append("link affiliato non costruibile")
     sconto = discount_percent(dati.get("prezzo_scontato"), dati.get("prezzo_pieno"))

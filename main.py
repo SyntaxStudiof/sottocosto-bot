@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import threading
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -12,6 +13,7 @@ from sheet_client import mark_row, now_iso, get_state, set_state, set_states
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 log = logging.getLogger("amazon_bot")
+_PUBLISH_LOCK = threading.Lock()
 
 # --- REGOLE DI PUBBLICAZIONE (usate sia da Render che da GitHub Actions) ---
 ULTIMA_PUBBLICAZIONE_KEY = "ultima_pubblicazione"
@@ -74,6 +76,21 @@ async def _pubblica_un_prodotto(product):
         )
 
 
+async def _send_and_record(product, sheet_ref):
+    # Reserve BEFORE sending. An uncertain outcome is never retried automatically.
+    # This is not a distributed CAS: separate workers still need one publisher.
+    if not sheet_ref:
+        raise RuntimeError("Riferimento foglio mancante")
+    ws, row_number = sheet_ref
+    mark_row(ws, row_number, stato="IN_PUBBLICAZIONE")
+    try:
+        await _pubblica_un_prodotto(product)
+        mark_row(ws, row_number, stato="PUBBLICATO", extra_updates={"pubblicato_il": now_iso()})
+    except Exception:
+        log.exception("Invio o conferma non riusciti: controllare IN_PUBBLICAZIONE prima di riprovare")
+        raise
+
+
 async def svuota_coda():
     """Pubblica TUTTI i prodotti ancora disponibili, uno dietro l'altro,
     così non scadono inutilizzati durante la notte. Ritorna quanti ne ha pubblicati."""
@@ -84,16 +101,8 @@ async def svuota_coda():
         if product is None:
             break
 
-        try:
-            await _pubblica_un_prodotto(product)
-            log.info("✅ (svuotamento) Pubblicato: %s", product["title"])
-        except Exception:
-            log.exception("Errore pubblicando durante lo svuotamento: %s", product.get("title"))
-            break  # meglio fermarsi che rischiare un ciclo che non finisce mai
-
-        if sheet_ref:
-            ws, row_number = sheet_ref
-            mark_row(ws, row_number, stato="PUBBLICATO", extra_updates={"pubblicato_il": now_iso()})
+        await _send_and_record(product, sheet_ref)
+        log.info("Pubblicato (svuotamento): %s", product["title"])
 
         pubblicati += 1
         await asyncio.sleep(PAUSA_TRA_POST_SVUOTAMENTO)
@@ -103,7 +112,7 @@ async def svuota_coda():
     return pubblicati
 
 
-async def pubblica_prodotto():
+async def _pubblica_prodotto_unlocked():
     """Pubblica il prossimo prodotto disponibile, ma SOLO se è il momento giusto
     (dentro l'orario 08-22 e non troppo a ridosso dell'ultima pubblicazione).
     Alle 22:00 invece pubblica TUTTO quello che è rimasto in coda.
@@ -127,20 +136,25 @@ async def pubblica_prodotto():
         return False
 
     # --- GESTIONE DELLA PUBBLICAZIONE ---
-    await _pubblica_un_prodotto(product)
+    await _send_and_record(product, sheet_ref)
     if product.get("image_url"):
         log.info("✅ Pubblicato (con immagine): %s", product["title"])
     else:
         log.warning("⚠️ Pubblicato (SENZA immagine, campo vuoto nel foglio): %s", product["title"])
 
-    # --- AGGIORNAMENTO DEL FOGLIO ---
-    if sheet_ref:
-        ws, row_number = sheet_ref
-        mark_row(ws, row_number, stato="PUBBLICATO", extra_updates={"pubblicato_il": now_iso()})
-
     # --- SEGNA CHE ABBIAMO PUBBLICATO ADESSO (evita doppioni ravvicinati) ---
     set_state(ULTIMA_PUBBLICAZIONE_KEY, now_iso())
     return True
+
+
+async def pubblica_prodotto():
+    if not _PUBLISH_LOCK.acquire(blocking=False):
+        log.info("Pubblicazione locale già in corso")
+        return False
+    try:
+        return await _pubblica_prodotto_unlocked()
+    finally:
+        _PUBLISH_LOCK.release()
 
 
 async def main():

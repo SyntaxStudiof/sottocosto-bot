@@ -9,9 +9,10 @@ from concurrent.futures import ThreadPoolExecutor
 from telethon.sync import TelegramClient
 from telethon.sessions import StringSession
 from utils import clean_title, split_multiple_offers
-from sheet_client import get_state, set_state, set_states, get_all_rows, append_product_row
+from sheet_client import get_state, get_state_json, set_state, set_states, get_all_rows, append_product_row
 from gspread.exceptions import APIError
-from config import AUTO_APPROVAL_ENABLED
+from config import AUTO_APPROVAL_ENABLED, DEDUP_ORE
+from dedup_rules import duplicate_reason, proposal_id, proposal_key, repeated_proposal
 from security import is_product_url, fetch_product_page
 from urllib.parse import urlsplit
 from price_rules import explicit_offer_prices, format_eur, normalize_offer_prices
@@ -124,11 +125,15 @@ def process_channel(client, channel_username, righe):
     last_id = int(get_state(last_id_key, "0") or "0")
     max_id_seen = last_id
 
-    processed_asin_key = f"processed_asins_{channel_username}"
+    processed_asin_key = f"processed_messages_v2_{channel_username}"
     processed_asins_str = get_state(processed_asin_key, "")
     processed_asins = processed_asins_str.split(",") if processed_asins_str else []
-    if len(processed_asins) > 100:
-        processed_asins = processed_asins[-50:]
+    processed_asins = processed_asins[-200:]
+
+    def remember(candidate_id):
+        processed_asins.append(candidate_id)
+        del processed_asins[:-200]
+        set_state(processed_asin_key, ",".join(processed_asins))
 
     offers_found_here = 0
     now = datetime.now(timezone.utc)
@@ -148,24 +153,31 @@ def process_channel(client, channel_username, righe):
             text = message.text or ""
             text_parts = split_multiple_offers(text)
 
-            for single_offer_text in text_parts:
+            for part_index, single_offer_text in enumerate(text_parts):
+                candidate_id = proposal_id(channel_username, message.id, part_index)
+                if candidate_id in processed_asins:
+                    continue
+
                 product_link = find_product_link(single_offer_text)
                 if not product_link:
                     continue
-
                 asin, html_page, _ = resolve_and_extract_asin(product_link)
-                if asin:
-                    candidate_id = f"{channel_username}_{asin}"
-                else:
-                    candidate_id = f"{channel_username}_{message.id}"
-
-                if candidate_id in processed_asins:
-                    continue
 
                 # Reported prices must have explicit labels; ambiguity goes to manual review.
                 current, reference = explicit_offer_prices(single_offer_text)
                 prezzo_scontato = format_eur(current)
                 prezzo_originale = format_eur(reference)
+
+                if asin:
+                    reason = duplicate_reason(asin, current, righe, hours=DEDUP_ORE)
+                    if reason:
+                        print(f"[dedup] {candidate_id}: {reason}")
+                        remember(candidate_id)
+                        continue
+                    key = proposal_key(asin)
+                    if repeated_proposal(get_state_json(key), current, hours=DEDUP_ORE):
+                        remember(candidate_id)
+                        continue
 
                 title_cleaned = clean_title(single_offer_text)
 
@@ -215,10 +227,7 @@ def process_channel(client, channel_username, righe):
                         print(f"[auto] Errore pipeline: {type(e).__name__}")
 
                 if auto_done:
-                    processed_asins.append(candidate_id)
-                    if len(processed_asins) > 50:
-                        processed_asins = processed_asins[-50:]
-                    set_state(processed_asin_key, ",".join(processed_asins))
+                    remember(candidate_id)
                     offers_found_here += 1
                     continue
 
@@ -232,11 +241,9 @@ def process_channel(client, channel_username, righe):
                 })
 
                 send_proposal(candidate_id, title_cleaned, product_link, prezzo_scontato, prezzo_originale)
-
-                processed_asins.append(candidate_id)
-                if len(processed_asins) > 50:
-                    processed_asins = processed_asins[-50:]
-                set_state(processed_asin_key, ",".join(processed_asins))
+                if asin:
+                    set_state(proposal_key(asin), json.dumps({"at": datetime.now(timezone.utc).isoformat(), "price": prezzo_scontato}))
+                remember(candidate_id)
 
                 offers_found_here += 1
 

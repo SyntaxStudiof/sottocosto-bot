@@ -11,7 +11,8 @@ from security import is_product_url, is_amazon_image, fetch_product_page, is_asi
 from urllib.parse import urlsplit
 from offer_images import lookup_authorized_image
 from price_rules import parse_eur, format_eur, discount_percent
-from config import MIN_DISCOUNT_PERCENT
+from config import MIN_DISCOUNT_PERCENT, DEDUP_ORE
+from dedup_rules import duplicate_reason, identity
 from auto_approval import extract_asin
 from sheet_client import get_state, set_state, delete_state, delete_states, get_state_json, set_state_json, append_product_row, get_all_rows
 from auto_approval import arricchisci_dati, valida_offerta, prodotti_recenti_dal_foglio
@@ -353,6 +354,13 @@ def finalize(chat_id):
             for row in righe
         )
         if not already_saved:
+            reason = duplicate_reason(identity(asin, link), prezzo_scontato_f, righe, hours=DEDUP_ORE)
+            if reason:
+                state["queue"] = ["prezzo_scontato", "prezzo_pieno"]
+                set_state_json(_pending_key(chat_id), state)
+                send_message(chat_id, "⚠️ " + reason + ". Correggi i prezzi o usa /annulla.")
+                ask_next(chat_id)
+                return
             append_product_row({
                 "titolo": titolo,
                 "prezzo": format_eur(prezzo_scontato_f),

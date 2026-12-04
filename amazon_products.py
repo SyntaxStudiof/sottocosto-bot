@@ -2,7 +2,8 @@ import re
 import random
 from datetime import datetime, timezone
 
-from config import MIN_DISCOUNT_PERCENT
+from config import MIN_DISCOUNT_PERCENT, DEDUP_ORE
+from dedup_rules import identity, duplicate_reason
 from price_rules import parse_eur, discount_percent
 from security import is_product_url, is_amazon_image
 from sheet_client import get_all_rows, mark_row, now_iso
@@ -56,7 +57,7 @@ def _data_aggiunta(row):
 
 def pick_next_product(min_discount=MIN_DISCOUNT_PERCENT):
     rows, ws = get_all_rows(fresh=True)
-    candidates = []
+    candidates = {}
     for row in rows:
         if not row.get("titolo"):
             continue
@@ -71,14 +72,18 @@ def pick_next_product(min_discount=MIN_DISCOUNT_PERCENT):
         if not _is_valid(row):
             continue
 
-        candidates.append(row)
+        asin = identity(row.get("ASIN"), row.get("link_affiliato"))
+        if not asin or duplicate_reason(asin, row.get("prezzo"), rows, hours=DEDUP_ORE, include_queue=False):
+            continue
+        previous = candidates.get(asin)
+        if previous is None or (parse_eur(row["prezzo"]), _data_aggiunta(row)) < (parse_eur(previous["prezzo"]), _data_aggiunta(previous)):
+            candidates[asin] = row
 
     if not candidates:
         return None, None
 
     # --- SCELTA DEL PRODOTTO: il più vecchio (aggiunto_il) va pubblicato per primo ---
-    candidates.sort(key=_data_aggiunta)
-    chosen = candidates[0]
+    chosen = min(candidates.values(), key=_data_aggiunta)
 
     product = {
         "title": chosen.get("titolo", "").strip(),
