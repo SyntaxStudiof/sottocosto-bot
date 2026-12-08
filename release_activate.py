@@ -32,8 +32,15 @@ def readiness(secret, payload, attempts=45):
             if response.status_code == 200 and response.json().get("release") == RELEASE_MARKER:
                 return
             if response.status_code == 409:
-                raise ValueError("Render configuration does not match")
-        except requests.RequestException:
+                data = response.json()
+                checks = data.get("checks", {})
+                if isinstance(checks, dict) and all(type(checks.get(k)) is bool for k in ("owner", "sheet", "channel")):
+                    for label in ("owner", "sheet", "channel"):
+                        print(("PASS " if checks[label] else "FAIL ") + "Render configuration " + label, flush=True)
+                    raise ValueError("Render configuration does not match")
+                # Older stage-1 deployment had no diagnostic. Wait for replacement.
+                pass
+        except (requests.RequestException, requests.exceptions.JSONDecodeError):
             pass
         if attempt + 1 < attempts:
             time.sleep(10)

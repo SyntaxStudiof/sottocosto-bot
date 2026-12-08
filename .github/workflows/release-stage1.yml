@@ -5,6 +5,8 @@ on:
       - main
     paths:
       - '.github/workflows/release-stage1.yml'
+      - 'release_readiness.py'
+      - 'release_activate.py'
 permissions:
   contents: read
 concurrency:

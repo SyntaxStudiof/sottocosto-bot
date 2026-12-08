@@ -15,19 +15,26 @@ def proof(secret, label, value):
     return hmac.new(secret.encode(), (label + ":" + value).encode(), hashlib.sha256).hexdigest()
 
 
-def configuration_matches(payload, secret, owner_id, env=None):
+def configuration_checks(payload, secret, owner_id, env=None):
     env = os.environ if env is None else env
-    if not isinstance(payload, dict) or not owner_id.isascii() or not owner_id.isdigit():
-        return False
+    if not isinstance(payload, dict):
+        payload = {}
+    checks = {}
     for label, value in (("owner", owner_id), ("sheet", env.get("GOOGLE_SHEET_ID", "")),
                          ("channel", env.get("TELEGRAM_CHANNEL_ID", ""))):
-        expected = proof(secret, label, value)
+        # Normalize accidental whitespace without changing the identifier.
+        expected = proof(secret, label, value.strip())
         supplied = payload.get(label)
-        if not expected or not isinstance(supplied, str) or len(supplied) != 64:
-            return False
-        if not supplied.isascii() or not hmac.compare_digest(expected, supplied):
-            return False
-    return True
+        checks[label] = bool(expected and isinstance(supplied, str) and
+                             len(supplied) == 64 and supplied.isascii() and
+                             hmac.compare_digest(expected, supplied))
+        if label == "owner":
+            checks[label] = checks[label] and value.isascii() and value.isdigit()
+    return checks
+
+
+def configuration_matches(payload, secret, owner_id, env=None):
+    return all(configuration_checks(payload, secret, owner_id, env).values())
 
 
 def handshake_payload(secret, env):
@@ -36,4 +43,4 @@ def handshake_payload(secret, env):
               "channel": env.get("TELEGRAM_CHANNEL_ID", "")}
     if not all(values.values()):
         raise ValueError("Configurazione incompleta")
-    return {label: proof(secret, label, value) for label, value in values.items()}
+    return {label: proof(secret, label, value.strip()) for label, value in values.items()}

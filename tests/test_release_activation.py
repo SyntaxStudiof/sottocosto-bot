@@ -33,7 +33,9 @@ class ActivationTests(unittest.TestCase):
             client = webhook_app.app.test_client()
             self.assertEqual(client.post("/release-ready", json=self.payload).status_code, 403)
             headers = {readiness.SECRET_HEADER: self.secret}
-            self.assertEqual(client.post("/release-ready", json={"owner": "bad"}, headers=headers).status_code, 409)
+            mismatch = client.post("/release-ready", json={**self.payload, "owner": "bad"}, headers=headers)
+            self.assertEqual(mismatch.status_code, 409)
+            self.assertEqual(mismatch.json, {"checks": {"owner": False, "sheet": True, "channel": True}})
             response = client.post("/release-ready", json=self.payload, headers=headers)
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.json, {"release": readiness.RELEASE_MARKER})
