@@ -10,6 +10,7 @@ from config import TELEGRAM_BOT_TOKEN, TELEGRAM_CHANNEL_ID, AUTO_APPROVAL_ENABLE
 from release_mode import MANUAL_STAGE
 import editorial_drafts as editorial
 import channel_discovery as discovery
+import candidate_review as review
 from security import is_product_url, is_amazon_image, fetch_product_page, is_asin, resolve_product_link
 from urllib.parse import urlsplit
 from offer_images import lookup_authorized_image
@@ -353,6 +354,70 @@ def show_sources(chat_id):
            [_button("🔙 Menu", "menu_back")]])
 
 
+def candidate_items():
+    now = datetime.now(timezone.utc)
+    settings = get_settings(fresh=True)
+    inbox = discovery.load_inbox(settings, now)
+    facts = review.catalog(now)
+    existing = {r["asin"] for r in editorial.drafts(settings, AFFILIATE_TAG)}
+    return review.review_items(inbox, facts, existing)
+
+
+def show_candidate_review(chat_id, page=0):
+    try:
+        items = candidate_items()
+    except (OSError, TypeError, ValueError, KeyError):
+        send_message(chat_id, "Archivio candidati da verificare.")
+        return
+    identified = sum(item["fact"] is not None for item in items)
+    visible, page, last = page_items(items, page)
+    lines = [f"Prodotti individuati · {len(items)}",
+             f"Identificati tramite riscontri esterni: {identified}",
+             f"Da identificare: {len(items)-identified}",
+             f"Pagina {page+1}/{last+1}",
+             "Anteprime private: nessun prezzo o sconto verificato."]
+    buttons = []
+    for index, item in enumerate(visible, 1):
+        label = item["fact"]["title"] if item["fact"] else item["asin"]
+        state = "BOZZA ESISTENTE" if item["draft"] else ("TESTO PREPARATO" if item["fact"] else "DA IDENTIFICARE")
+        lines.append(f"\n{index}. {label}\n{state}")
+        buttons.append([_button(f"{index}. Apri", "adm_candidate_" + item["asin"])])
+    nav = []
+    if page > 0:
+        nav.append(_button("◀", f"adm_review_{page-1}"))
+    if page < last:
+        nav.append(_button("▶", f"adm_review_{page+1}"))
+    if nav:
+        buttons.append(nav)
+    buttons.append([_button("🔙 Fonti", "adm_sources")])
+    _menu(chat_id, "\n".join(lines), buttons)
+
+
+def show_candidate_card(chat_id, asin):
+    try:
+        item = next((r for r in candidate_items() if r["asin"] == asin), None)
+    except (OSError, TypeError, ValueError, KeyError):
+        item = None
+    if item is None:
+        send_message(chat_id, "Candidato non disponibile o scaduto.")
+        return
+    link = "https://www.amazon.it/dp/" + asin
+    content = review.preview(item)
+    if content:
+        text = ("ANTEPRIMA EDITORIALE PRIVATA — NON PUBBLICATA\n"
+                "Identità riscontrata su fonti esterne; controllare la variante Amazon.\n\n"
+                + content + "\n\nFonti del riscontro:\n" + "\n".join(item["fact"]["sources"])
+                + "\n\nNessun prezzo, disponibilità, immagine o sconto verificato. "
+                "Link neutro. Usa SiteStripe solo per una destinazione ammessa.")
+    else:
+        text = "PRODOTTO DA IDENTIFICARE\n" + asin + "\n" + link + "\nNessun testo generato: mancano riscontri sufficienti."
+    buttons = [[{"text": "Apri prodotto Amazon", "url": link}]]
+    if item["draft"]:
+        buttons.append([_button("Apri bozza esistente", "draft_view_" + asin)])
+    buttons.append([_button("🔙 Prodotti", "adm_discovery")])
+    _menu(chat_id, text, buttons)
+
+
 def handle_admin_callback(chat_id, data):
     if data == "adm_sources":
         show_sources(chat_id)
@@ -361,19 +426,12 @@ def handle_admin_callback(chat_id, data):
         set_states({discovery.PAUSE: "1" if data.endswith("_off") else "0"}, fresh=True)
         show_sources(chat_id)
         return
-    if data == "adm_discovery":
-        try:
-            records = discovery.load_inbox(get_settings(fresh=True), datetime.now(timezone.utc))
-        except (TypeError, ValueError, KeyError):
-            send_message(chat_id, "Archivio candidati da verificare.")
-            return
-        lines = ["Prodotti individuati · " + str(len(records)), "Solo identificativi, nessuna offerta verificata."]
-        for asin, item in sorted(records.items(), key=lambda pair: pair[1]["observed_at"], reverse=True)[:20]:
-            lines.append("https://www.amazon.it/dp/" + asin + " · @" + item["source"])
-        if len(records) > 20:
-            lines.append("Mostrati i 20 più recenti.")
-        lines.append("Controlla il prodotto su Amazon e prepara una bozza originale.")
-        _menu(chat_id, "\n".join(lines), [[_button("🔙 Fonti", "adm_sources")]])
+    if data == "adm_discovery" or re.fullmatch(r"adm_review_\d{1,6}", data):
+        show_candidate_review(chat_id, int(data.rsplit("_", 1)[-1]) if data.startswith("adm_review_") else 0)
+        return
+    match_review = re.fullmatch(r"adm_candidate_([A-Z0-9]{10})", data)
+    if match_review:
+        show_candidate_card(chat_id, match_review.group(1))
         return
     source_actions = {"adm_source_on": (SOURCE_ENABLED, "1"), "adm_source_off": (SOURCE_ENABLED, "0"),
                       "adm_channels_on": (CHANNELS_PAUSED, "0"), "adm_channels_off": (CHANNELS_PAUSED, "1")}

@@ -21,6 +21,7 @@ from telegram_commands import (
     show_statistics,
     handle_draft,
     show_drafts,
+    show_candidate_review,
 )
 
 app = Flask(__name__)
@@ -58,6 +59,8 @@ def _dispatch(update):
         handle_start(chat_id)
     elif text == "/statistiche":
         show_statistics(chat_id)
+    elif text == "/prepara":
+        show_candidate_review(chat_id)
     elif text == "/bozze":
         show_drafts(chat_id)
     elif text == "/bozza" or text.startswith("/bozza ") or text.startswith("/bozza\n"):

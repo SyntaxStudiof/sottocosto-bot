@@ -60,3 +60,7 @@ Nuovo workflow separato con gate di autorizzazione individuale, identità canoni
 ## Pilota ricerca pubblica minima
 
 Il monitor limitato permette ora la sola identificazione da canali pubblici selezionati dal titolare, senza dichiarare autorizzazioni non verificate. Protezioni contenuti, identità canonica, limite, sospensione e divieto di copia/AI restano. I job commerciali sono ancora disabilitati. Vedi AMAZON_SOURCE_GATE.md per limiti e condizioni.
+
+## Anteprime dei candidati (8 dicembre 2026)
+
+/prepara e Fonti offerte > Prodotti individuati mostrano schede derivate dagli ASIN correnti e dai riscontri indipendenti di review_catalog.json. Catalogo iniziale compilato da ricerca web puntuale, non è un feed aggiornato automaticamente, non dimostra il prezzo o la disponibilità attuale né garantisce la variante; i record scadono dopo 30 giorni. Descrizioni originali, link neutri, nessuna foto. Mancando il riscontro non viene inventato alcun testo. Nessuna scrittura nel foglio prodotti, nessuna pubblicazione, nessuna nuova chiave. Per rendere automatica anche la ricerca delle caratteristiche occorre una fonte dati lecita e accessibile dal bot. Il workflow discovery rimane quello del pilota precedente; publisher disabilitato.
