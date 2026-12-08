@@ -56,7 +56,7 @@ class DiscoveryTests(unittest.TestCase):
         client = MagicMock()
         client.get_entity.return_value = SimpleNamespace(id=999, username=CHANNEL, broadcast=True)
         with patch.object(d, "get_settings", return_value={KEY: json.dumps(PERMIT)}), patch.object(d, "get_all_rows", return_value=([], None)), patch.object(d, "open_client", return_value=nullcontext(client)), patch.object(d, "set_states") as write:
-            self.assertEqual(d.run(ENV, NOW)["errors"], 1)
+            self.assertEqual(d.run(ENV, NOW)["errors"], len(d.CHANNELS))
             client.iter_messages.assert_not_called()
             write.assert_not_called()
 
