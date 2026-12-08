@@ -87,6 +87,7 @@ class LifecycleTests(unittest.TestCase):
         self.bot = MagicMock()
         self.bot.send_photo = AsyncMock()
         self.stack.enter_context(patch.object(telegram_poster, "Bot", return_value=self.bot))
+        self.stack.enter_context(patch.object(cmd, "MANUAL_STAGE", False))
         self.stack.enter_context(patch.object(main, "publisher_context", return_value=True))
         self.stack.enter_context(patch.object(main, "in_window", return_value=True))
         self.stack.enter_context(patch.object(monitor, "AUTO_APPROVAL_ENABLED", True))

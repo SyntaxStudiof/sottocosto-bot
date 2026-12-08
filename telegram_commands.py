@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from bs4 import BeautifulSoup
 
 from config import TELEGRAM_BOT_TOKEN, TELEGRAM_CHANNEL_ID, AUTO_APPROVAL_ENABLED, AFFILIATE_TAG
+from release_mode import MANUAL_STAGE
 from security import is_product_url, is_amazon_image, fetch_product_page, is_asin, resolve_product_link
 from urllib.parse import urlsplit
 from offer_images import lookup_authorized_image
@@ -205,6 +206,18 @@ def _menu(chat_id, text, buttons):
 
 
 def handle_start(chat_id):
+    if MANUAL_STAGE:
+        _menu(chat_id, "SOTTOCOSTO | Amministrazione\n"
+              "Modalità: MANUALE (fase 1)\n"
+              "Pubblicazioni: DISABILITATE\n"
+              "Monitor: DISABILITATO\n"
+              "Puoi aggiungere offerte, consultare la coda e le statistiche.",
+              [[_button("➕ Aggiungi", "menu_aggiungi"), _button("📋 Coda", "adm_queue_0")],
+               [_button("⚠ Invii incerti", "adm_uncertain_0"), _button("📦 Escluse", "adm_hidden_0")],
+               [_button("📊 Statistiche", "adm_stats_1"), _button("📋 Riepilogo", "menu_recap")],
+               [_button("🔎 Fonti offerte", "adm_sources")],
+               [_button("🔄 Aggiorna", "menu_back")]])
+        return
     settings = get_settings(fresh=True)
     pub = paused(settings.get(PAUSE_KEY))
     mon = paused(settings.get(MONITOR_KEY))
@@ -269,7 +282,8 @@ def admin_detail(chat_id, token):
         buttons.append([_button("Anteprima post", f"adm_preview_{token}")])
     elif can_confirm(row):
         if settings.get(CONFIRM_PREFIX + token):
-            text += "\nConferma in attesa del workflow."
+            text += ("\nConferma registrata; elaborazione sospesa in fase 1." if MANUAL_STAGE
+                     else "\nConferma in attesa del workflow.")
         else:
             buttons.append([_button("Ho verificato: già pubblicato", f"adm_check_{token}")])
     buttons.append([_button("🔙 Menu", "menu_back")])
@@ -291,6 +305,15 @@ def show_sources(chat_id):
     third_party = channels_enabled(settings)
     records = source_candidates(settings, min_discount=MIN_DISCOUNT_PERCENT)
     reservations = sum(1 for r in records if settings.get(SEEN_PREFIX + r["id"]) == "reserved")
+    if MANUAL_STAGE:
+        _menu(chat_id, "Fonti offerte | Modalità manuale\n"
+              "Importazione automatica: DISABILITATA\n"
+              "Monitoraggio canali terzi: DISABILITATO\n"
+              f"Record validi presenti: {len(records)}\n"
+              f"Notifiche da verificare: {reservations}\n"
+              "Nessun collegamento live ad Amazon. Le fonti richiedono autorizzazione.",
+              [[_button("🔙 Menu", "menu_back")]])
+        return
     _menu(chat_id, "Fonti offerte\n"
           f"Importazione dati autorizzati: {'ATTIVA' if independent else 'DISATTIVA'}\n"
           f"Canali terzi: {'ATTIVI' if third_party else 'IN PAUSA'}\n"
@@ -311,6 +334,10 @@ def handle_admin_callback(chat_id, data):
     source_actions = {"adm_source_on": (SOURCE_ENABLED, "1"), "adm_source_off": (SOURCE_ENABLED, "0"),
                       "adm_channels_on": (CHANNELS_PAUSED, "0"), "adm_channels_off": (CHANNELS_PAUSED, "1")}
     if data in source_actions:
+        if MANUAL_STAGE:
+            send_message(chat_id, "Fonti automatiche disabilitate in fase 1. Nessuna modifica effettuata.")
+            show_sources(chat_id)
+            return
         key, value = source_actions[data]
         set_states({key: value}, fresh=True)
         show_sources(chat_id)
@@ -321,6 +348,10 @@ def handle_admin_callback(chat_id, data):
     toggles = {"adm_pub_on": (PAUSE_KEY, "0"), "adm_pub_off": (PAUSE_KEY, "1"),
                "adm_mon_on": (MONITOR_KEY, "0"), "adm_mon_off": (MONITOR_KEY, "1")}
     if data in toggles:
+        if MANUAL_STAGE:
+            send_message(chat_id, "Automazioni disabilitate in fase 1. Nessuna modifica effettuata.")
+            handle_start(chat_id)
+            return
         key, value = toggles[data]
         set_states({key: value}, fresh=True)
         send_message(chat_id, "Impostazione salvata. Un'operazione già in corso potrebbe terminare.")
@@ -365,7 +396,8 @@ def handle_admin_callback(chat_id, data):
         settings = get_settings(fresh=True)
         if not settings.get(CONFIRM_PREFIX + token):
             set_states({CONFIRM_PREFIX + token: datetime.now(timezone.utc).isoformat()}, fresh=True)
-        send_message(chat_id, "Conferma registrata. Il workflow aggiornerà lo stato; non verrà inviato un nuovo post.")
+        send_message(chat_id, ("Conferma registrata; elaborazione sospesa in fase 1. Nessun nuovo post." if MANUAL_STAGE
+                               else "Conferma registrata. Il workflow aggiornerà lo stato; non verrà inviato un nuovo post."))
     else:
         send_message(chat_id, "Stato cambiato: azione non disponibile.")
     admin_detail(chat_id, token)

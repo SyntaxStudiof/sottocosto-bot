@@ -44,3 +44,7 @@ Prima del push su main: conferma esplicita del rilascio limitato (automazione Am
 ## Attivazione manuale: identificativi canale
 
 Al primo deploy in produzione l'attivazione si è fermata (HTTP 409), al secondo la diagnostica autenticata ha confermato token, owner e sheet coincidenti, ma differenza letterale del channel. La versione v2 risolve gli identificativi tramite getChat per confrontare il canale canonico senza esporre dati. Il controllo del canale rimane informativo nella sola fase 1: Render non pubblica e tutti e tre i workflow operativi sono disabilitati. Se i canali differiscono o non sono verificabili, la pubblicazione resta bloccata e non si modifica nessun identificativo. Token, amministratore, foglio, URL webhook e rifiuto richieste non autenticate restano condizioni obbligatorie. La nuova versione è riconosciuta da un marker distinto. Non riattivare la pubblicazione senza verifica esplicita del canale e delle fonti.
+
+## Correzione menu fase 1
+
+Il comando reale /start è stato verificato dall'amministratore e nei log Render. Il menu precedente mostrava preferenze interne anziché stato del deployment. MANUAL_STAGE rende esplicita la modalità, nasconde i controlli di riattivazione e rifiuta callback dei vecchi pulsanti senza scritture. I workflow restano disabilitati; nessuna nuova registrazione webhook richiesta per questo aggiornamento. Vedi AMAZON_SOURCE_GATE.md per le condizioni di fase 2.
