@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   monitor:
-    if: github.ref == 'refs/heads/main'
+    if: ${{ false }} # Stage 1: disabled until explicit automation activation
     runs-on: ubuntu-latest
     steps:
       - name: Scarica il codice

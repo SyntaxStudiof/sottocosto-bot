@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   pubblica:
-    if: github.ref == 'refs/heads/main'
+    if: ${{ false }} # Stage 1: disabled until explicit automation activation
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

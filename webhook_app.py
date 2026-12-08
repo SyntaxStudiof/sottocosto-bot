@@ -8,6 +8,7 @@ from flask import Flask, request
 from config import TELEGRAM_BOT_TOKEN
 from security import owner_update, valid_webhook_secret
 from webhook_guard import expected_secret, reserve_update, JOURNAL_KEY
+from release_readiness import RELEASE_MARKER, SECRET_HEADER, configuration_matches
 from sheet_client import get_state, set_states
 from telegram_commands import (
     handle_aggiungi,
@@ -93,6 +94,17 @@ def webhook():
             log.error("Gestione update non confermata (%s)", type(exc).__name__)
             _notify_owner_error("Operazione non confermata. Controlla lo stato e usa /riprova se appropriato.")
     return "", 200
+
+
+@app.route("/release-ready", methods=["POST"])
+def release_ready():
+    # Does not touch Sheets, Telegram or the replay journal.
+    secret = expected_secret(os.environ)
+    if not valid_webhook_secret(secret, request.headers.get(SECRET_HEADER, "")):
+        return "", 403
+    if not configuration_matches(request.get_json(silent=True), secret, OWNER_CHAT_ID):
+        return "", 409
+    return {"release": RELEASE_MARKER}, 200
 
 
 @app.route("/")
