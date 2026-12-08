@@ -35,7 +35,7 @@ class ActivationTests(unittest.TestCase):
             headers = {readiness.SECRET_HEADER: self.secret}
             mismatch = client.post("/release-ready", json={**self.payload, "owner": "bad"}, headers=headers)
             self.assertEqual(mismatch.status_code, 409)
-            self.assertEqual(mismatch.json, {"checks": {"owner": False, "sheet": True, "channel": True}})
+            self.assertEqual(mismatch.json, {"release": readiness.RELEASE_MARKER, "checks": {"owner": False, "sheet": True, "channel": True}})
             response = client.post("/release-ready", json=self.payload, headers=headers)
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.json, {"release": readiness.RELEASE_MARKER, "checks": {"owner": True, "sheet": True, "channel": True}})
