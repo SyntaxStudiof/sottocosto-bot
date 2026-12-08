@@ -20,9 +20,9 @@ PERMIT = {"authorized": True, "scope": "product_identifier_discovery", "channel"
 
 
 class DiscoveryTests(unittest.TestCase):
-    def test_empty_registry_no_telegram_or_writes(self):
-        with patch.object(d, "get_settings", return_value={}), patch.object(d, "open_client") as client, patch.object(d, "set_states") as write:
-            self.assertEqual(d.run(ENV, NOW)["state"], "no_authorized_sources")
+    def test_pause_no_telegram_or_writes(self):
+        with patch.object(d, "get_settings", return_value={d.PAUSE: "1"}), patch.object(d, "open_client") as client, patch.object(d, "set_states") as write:
+            self.assertEqual(d.run(ENV, NOW)["state"], "paused")
             client.assert_not_called()
             write.assert_not_called()
 
@@ -41,7 +41,7 @@ class DiscoveryTests(unittest.TestCase):
     def test_canonical_identity_and_private_metadata_only(self):
         settings = {KEY: json.dumps(PERMIT)}
         client = MagicMock()
-        client.get_entity.return_value = SimpleNamespace(id=123, broadcast=True)
+        client.get_entity.return_value = SimpleNamespace(id=123, username=CHANNEL, broadcast=True)
         client.iter_messages.return_value = [SimpleNamespace(id=10, date=NOW - timedelta(minutes=1),
             text="Copied description 100 € https://www.amazon.it/dp/" + ASIN, entities=[])]
         with patch.object(d, "get_settings", side_effect=lambda **kw: dict(settings)), patch.object(d, "get_all_rows", return_value=([], None)), patch.object(d, "open_client", return_value=nullcontext(client)), patch.object(d, "set_states", side_effect=lambda values, **kw: settings.update(values)):
@@ -54,11 +54,41 @@ class DiscoveryTests(unittest.TestCase):
 
     def test_reassigned_username_not_read(self):
         client = MagicMock()
-        client.get_entity.return_value = SimpleNamespace(id=999, broadcast=True)
+        client.get_entity.return_value = SimpleNamespace(id=999, username=CHANNEL, broadcast=True)
         with patch.object(d, "get_settings", return_value={KEY: json.dumps(PERMIT)}), patch.object(d, "get_all_rows", return_value=([], None)), patch.object(d, "open_client", return_value=nullcontext(client)), patch.object(d, "set_states") as write:
             self.assertEqual(d.run(ENV, NOW)["errors"], 1)
             client.iter_messages.assert_not_called()
             write.assert_not_called()
+
+    def test_public_unprotected_source_without_permission(self):
+        settings = {}
+        client = MagicMock()
+        client.get_entity.side_effect = lambda channel: SimpleNamespace(id=d.CHANNELS.index(channel)+1, username=channel, broadcast=True)
+        client.iter_messages.side_effect = lambda entity, **kw: [SimpleNamespace(id=10, date=NOW - timedelta(minutes=1),
+            text="https://www.amazon.it/dp/" + ASIN, entities=[])] if entity.username == CHANNEL else []
+        with patch.object(d, "get_settings", side_effect=lambda **kw: dict(settings)), patch.object(d, "get_all_rows", return_value=([], None)), patch.object(d, "open_client", return_value=nullcontext(client)), patch.object(d, "set_states", side_effect=lambda values, **kw: settings.update(values)):
+            self.assertEqual(d.run(ENV, NOW)["new"], 1)
+            self.assertEqual(d.run(ENV, NOW)["new"], 0)
+        self.assertEqual(settings[d.PIN_PREFIX + CHANNEL.lower()], "1")
+        self.assertEqual(len(d.load_inbox(settings, NOW)), 1)
+
+    def test_protected_private_or_reassigned_channel_skipped(self):
+        for entity in (SimpleNamespace(id=123, username=None, broadcast=True),
+                       SimpleNamespace(id=123, username=CHANNEL, broadcast=True, noforwards=True),
+                       SimpleNamespace(id=123, username=CHANNEL, broadcast=True, restricted=True),
+                       SimpleNamespace(id=999, username=CHANNEL, broadcast=True)):
+            with self.subTest(entity=entity):
+                client = MagicMock()
+                client.get_entity.return_value = entity
+                settings = {d.PIN_PREFIX + CHANNEL.lower(): "123"}
+                with patch.object(d, "get_settings", return_value=settings), patch.object(d, "get_all_rows", return_value=([], None)), patch.object(d, "open_client", return_value=nullcontext(client)), patch.object(d, "set_states") as write:
+                    d.run(ENV, NOW)
+                    client.iter_messages.assert_not_called()
+                    write.assert_not_called()
+
+    def test_invalid_documented_permission_is_not_bypassed(self):
+        self.assertFalse(d.selected({KEY: "{}"}, CHANNEL, NOW))
+        self.assertTrue(d.selected({}, CHANNEL, NOW))
 
     def test_wrong_context_no_reads(self):
         with patch.object(d, "get_settings") as read:

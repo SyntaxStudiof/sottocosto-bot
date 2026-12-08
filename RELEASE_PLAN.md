@@ -56,3 +56,7 @@ Archivio editoriale privato /bozza e /bozze, con data pianificata, dedup per ASI
 ## Ricerca limitata da canali autorizzati
 
 Nuovo workflow separato con gate di autorizzazione individuale, identità canonica, checkpoint e archivio ASIN limitato. Non riattiva il monitor legacy e non consente pubblicazione, copia di contenuti o uso di AI sui messaggi. Nessuna autorizzazione concreta disponibile: la configurazione resta vuota finché verificata. Vedi AMAZON_SOURCE_GATE.md.
+
+## Pilota ricerca pubblica minima
+
+Il monitor limitato permette ora la sola identificazione da canali pubblici selezionati dal titolare, senza dichiarare autorizzazioni non verificate. Protezioni contenuti, identità canonica, limite, sospensione e divieto di copia/AI restano. I job commerciali sono ancora disabilitati. Vedi AMAZON_SOURCE_GATE.md per limiti e condizioni.

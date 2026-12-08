@@ -1,4 +1,4 @@
-"""Limited discovery from explicitly permitted partner channels.
+"""Limited private product-identifier discovery from selected public channels.
 No AI, scraping Amazon pages, copying messages, images, prices, or sending posts.
 Legacy monitor/publisher remain disabled.
 """
@@ -18,12 +18,14 @@ CHANNELS = (
     "RisparmioGaming", "passioneapple", "RisparmiareSulWeb", "occasionissimaoffertesconti",
 )
 PERMISSION_PREFIX = "channel_permission_"
+PIN_PREFIX = "discovery_public_id_"
+PAUSE = "discovery_public_paused"
 CURSOR_PREFIX = "discovery_cursor_"
 INBOX = "channel_discovery_inbox"
 MAX_INBOX = 100
-MAX_MESSAGES = 20
+MAX_MESSAGES = 10
 MAX_ASINS_PER_MESSAGE = 3
-MAX_SHORT_LINKS_PER_CHANNEL = 5
+MAX_SHORT_LINKS_PER_CHANNEL = 3
 URL_RE = re.compile(r"https://(?:www\.)?(?:amazon\.it|amzn\.to|amzn\.eu)/[^\s<>]+", re.I)
 
 
@@ -57,7 +59,43 @@ def authorized_context(env):
     return (env.get("GITHUB_ACTIONS") == "true"
             and env.get("GITHUB_REF") == "refs/heads/main"
             and env.get("GITHUB_WORKFLOW") == "Ricerca prodotti da fonti autorizzate"
-            and env.get("GITHUB_EVENT_NAME") in {"schedule", "workflow_dispatch"})
+            and env.get("GITHUB_EVENT_NAME") in {"schedule", "workflow_dispatch", "push"})
+
+
+def discovery_paused(settings):
+    return str(settings.get(PAUSE, "")).strip() not in ("", "0")
+
+
+def selected(settings, channel, now):
+    if channel not in CHANNELS:
+        return False
+    # Never use public mode to bypass an invalid/revoked documented permission.
+    if settings.get(PERMISSION_PREFIX + channel.lower()):
+        return permission(settings, channel, now) is not None
+    return True
+
+
+def public_entity(entity, channel):
+    username = getattr(entity, "username", None)
+    ident = getattr(entity, "id", None)
+    return (isinstance(username, str) and username.lower() == channel.lower()
+            and type(ident) is int and ident > 0
+            and getattr(entity, "broadcast", False) is True
+            and not getattr(entity, "noforwards", False)
+            and not getattr(entity, "restricted", False)
+            and not getattr(entity, "min", False))
+
+
+def expected_id(settings, channel, now):
+    permit = permission(settings, channel, now)
+    if permit:
+        return permit["channel_id"]
+    raw = settings.get(PIN_PREFIX + channel.lower(), "")
+    if not raw:
+        return None
+    if not re.fullmatch(r"[1-9][0-9]{0,19}", raw):
+        raise ValueError("Identità fonte non valida")
+    return int(raw)
 
 
 def load_inbox(settings, now):
@@ -72,7 +110,7 @@ def load_inbox(settings, now):
         stamp = datetime.fromisoformat(item["observed_at"])
         if stamp.tzinfo is None or stamp > now:
             raise ValueError("Data candidato non valida")
-        if stamp > now - timedelta(hours=48) and permission(settings, item["source"], now):
+        if stamp > now - timedelta(hours=48) and selected(settings, item["source"], now) and expected_id(settings, item["source"], now) is not None:
             result[asin] = {"source": item["source"], "observed_at": stamp.isoformat()}
     return result
 
@@ -123,7 +161,7 @@ def open_client(env):
     from telethon.sessions import StringSession
     api_id = int(env["TELEGRAM_API_ID"])
     # Do not invoke an interactive sign-in or join a channel.
-    client = TelegramClient(StringSession(env["TELEGRAM_SESSION_STRING"]), api_id, env["TELEGRAM_API_HASH"])
+    client = TelegramClient(StringSession(env["TELEGRAM_SESSION_STRING"]), api_id, env["TELEGRAM_API_HASH"], flood_sleep_threshold=0, request_retries=0)
     try:
         client.connect()
         if not client.is_user_authorized():
@@ -138,10 +176,11 @@ def run(env, now=None):
         return {"state": "disabled"}
     now = now or datetime.now(timezone.utc)
     settings = get_settings(fresh=True)
-    allowed = [c for c in CHANNELS if permission(settings, c, now)]
+    if discovery_paused(settings):
+        return {"state": "paused", "sources": 0}
+    allowed = [c for c in CHANNELS if selected(settings, c, now)]
     if not allowed:
-        # No authorization, no Telegram connection, no credential use or writes.
-        return {"state": "no_authorized_sources", "sources": 0}
+        return {"state": "no_selected_sources", "sources": 0}
     inbox = load_inbox(settings, now)
     rows, _ = get_all_rows(fresh=True)
     excluded = recent_products(rows, now)
@@ -149,13 +188,16 @@ def run(env, now=None):
     with open_client(env) as client:
         for channel in allowed:
             settings = get_settings(fresh=True)
-            current = permission(settings, channel, now)
-            if not current:
+            if discovery_paused(settings):
+                break
+            if not selected(settings, channel, now):
                 continue
             try:
-                # Resolve canonical identity first; no reading from recycled usernames.
+                pinned = expected_id(settings, channel, now)
+                current = permission(settings, channel, now)
+                # Public broadcast channels only; no joins, private histories or protected content.
                 entity = client.get_entity(channel)
-                if getattr(entity, "id", None) != current["channel_id"] or not getattr(entity, "broadcast", False):
+                if not public_entity(entity, channel) or (pinned is not None and entity.id != pinned):
                     counts["errors"] += 1
                     continue
                 cursor_key = CURSOR_PREFIX + channel.lower()
@@ -171,6 +213,8 @@ def run(env, now=None):
                 for message in client.iter_messages(entity, **kwargs):
                     high = max(high, message.id)
                     counts["messages"] += 1
+                    if getattr(message, "noforwards", False):
+                        continue
                     stamp = message.date
                     if not stamp.tzinfo or not now - timedelta(hours=24) <= stamp <= now:
                         continue
@@ -182,15 +226,21 @@ def run(env, now=None):
                 check_time = datetime.now(timezone.utc)
                 if now > check_time:
                     check_time = now
-                if permission(latest, channel, check_time) != current:
+                if (discovery_paused(latest) or not selected(latest, channel, check_time)
+                        or permission(latest, channel, check_time) != current
+                        or expected_id(latest, channel, check_time) != pinned):
                     continue
                 inbox.update(updates)
                 set_states({INBOX: json.dumps(inbox, separators=(",", ":")),
+                            PIN_PREFIX + channel.lower(): str(entity.id),
                             cursor_key: str(high)}, fresh=True)
                 counts["sources"] += 1
                 counts["new"] += len(updates)
-            except Exception:
+            except Exception as exc:
                 counts["errors"] += 1
+                if type(exc).__name__ in ("FloodWaitError", "FloodPremiumWaitError", "PeerFloodError"):
+                    counts["state"] = "rate_limited"
+                    break
     return counts
 
 

@@ -312,22 +312,32 @@ def show_sources(chat_id):
         now = datetime.now(timezone.utc)
         source_lines = []
         for channel in discovery.CHANNELS:
-            active = discovery.permission(settings, channel, now)
-            source_lines.append("@" + channel + ": " + ("AUTORIZZATO" if active else "NON VERIFICATO"))
+            if not discovery.selected(settings, channel, now):
+                label = "ESCLUSA"
+            elif discovery.permission(settings, channel, now):
+                label = "PERMESSO REGISTRATO"
+            elif settings.get(discovery.PIN_PREFIX + channel.lower()):
+                label = "PUBBLICO VERIFICATO"
+            else:
+                label = "DA VERIFICARE"
+            source_lines.append("@" + channel + ": " + label)
         try:
             count = len(discovery.load_inbox(settings, now))
         except (TypeError, ValueError, KeyError):
             count = None
         _menu(chat_id, "Fonti offerte | Modalità manuale\n"
               "Importazione automatica: DISABILITATA\n"
-              "Monitoraggio canali terzi: DISABILITATO\n"
+              "Monitoraggio commerciale: DISABILITATO\n"
+              f"Ricerca ASIN pubblici: {'IN PAUSA' if discovery.discovery_paused(settings) else 'PROGRAMMATA'}\n"
               f"Record validi presenti: {len(records)}\n"
               f"Notifiche da verificare: {reservations}\n"
-              f"Candidati da fonti autorizzate: {count if count is not None else 'da verificare'}\n\n"
+              f"Candidati da fonti pubbliche: {count if count is not None else 'da verificare'}\n\n"
               + "\n".join(source_lines) + "\n\n"
-              "Ricerca limitata agli identificativi dei prodotti autorizzati. Nessun prezzo, immagine o post copiato. "
+              "Ricerca limitata ai link di prodotto nei canali pubblici selezionati. Nessun prezzo, immagine o post copiato. "
               "Nessun collegamento live ad Amazon.",
               [[_button("📋 Prodotti individuati", "adm_discovery")],
+               [_button("Riprendi ricerca ASIN" if discovery.discovery_paused(settings) else "Sospendi ricerca ASIN",
+                        "adm_discovery_on" if discovery.discovery_paused(settings) else "adm_discovery_off")],
                [_button("🔙 Menu", "menu_back")]])
         return
     _menu(chat_id, "Fonti offerte\n"
@@ -347,6 +357,10 @@ def handle_admin_callback(chat_id, data):
     if data == "adm_sources":
         show_sources(chat_id)
         return
+    if data in ("adm_discovery_on", "adm_discovery_off"):
+        set_states({discovery.PAUSE: "1" if data.endswith("_off") else "0"}, fresh=True)
+        show_sources(chat_id)
+        return
     if data == "adm_discovery":
         try:
             records = discovery.load_inbox(get_settings(fresh=True), datetime.now(timezone.utc))
@@ -355,7 +369,7 @@ def handle_admin_callback(chat_id, data):
             return
         lines = ["Prodotti individuati · " + str(len(records)), "Solo identificativi, nessuna offerta verificata."]
         for asin, item in sorted(records.items(), key=lambda pair: pair[1]["observed_at"], reverse=True)[:20]:
-            lines.append(asin + " · @" + item["source"])
+            lines.append("https://www.amazon.it/dp/" + asin + " · @" + item["source"])
         if len(records) > 20:
             lines.append("Mostrati i 20 più recenti.")
         lines.append("Controlla il prodotto su Amazon e prepara una bozza originale.")
