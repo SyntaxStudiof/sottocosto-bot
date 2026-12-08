@@ -52,3 +52,7 @@ Il comando reale /start è stato verificato dall'amministratore e nei log Render
 ## Modalità provvisoria pre-Creators API
 
 Archivio editoriale privato /bozza e /bozze, con data pianificata, dedup per ASIN e anteprima senza immagini, prezzi o disponibilità. Nessun nuovo servizio, token, tab o colonna; record separati da pubblicazione nel Config esistente. Disattivata anteprima URL nei messaggi del bot per evitare immagini automatiche. Non è pubblicazione programmata attiva: occorrono destinazione autorizzata e verifica delle regole. Nessun cambio al webhook e alle automazioni operative.
+
+## Ricerca limitata da canali autorizzati
+
+Nuovo workflow separato con gate di autorizzazione individuale, identità canonica, checkpoint e archivio ASIN limitato. Non riattiva il monitor legacy e non consente pubblicazione, copia di contenuti o uso di AI sui messaggi. Nessuna autorizzazione concreta disponibile: la configurazione resta vuota finché verificata. Vedi AMAZON_SOURCE_GATE.md.

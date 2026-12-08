@@ -9,6 +9,7 @@ from bs4 import BeautifulSoup
 from config import TELEGRAM_BOT_TOKEN, TELEGRAM_CHANNEL_ID, AUTO_APPROVAL_ENABLED, AFFILIATE_TAG
 from release_mode import MANUAL_STAGE
 import editorial_drafts as editorial
+import channel_discovery as discovery
 from security import is_product_url, is_amazon_image, fetch_product_page, is_asin, resolve_product_link
 from urllib.parse import urlsplit
 from offer_images import lookup_authorized_image
@@ -308,13 +309,26 @@ def show_sources(chat_id):
     records = source_candidates(settings, min_discount=MIN_DISCOUNT_PERCENT)
     reservations = sum(1 for r in records if settings.get(SEEN_PREFIX + r["id"]) == "reserved")
     if MANUAL_STAGE:
+        now = datetime.now(timezone.utc)
+        source_lines = []
+        for channel in discovery.CHANNELS:
+            active = discovery.permission(settings, channel, now)
+            source_lines.append("@" + channel + ": " + ("AUTORIZZATO" if active else "NON VERIFICATO"))
+        try:
+            count = len(discovery.load_inbox(settings, now))
+        except (TypeError, ValueError, KeyError):
+            count = None
         _menu(chat_id, "Fonti offerte | Modalità manuale\n"
               "Importazione automatica: DISABILITATA\n"
               "Monitoraggio canali terzi: DISABILITATO\n"
               f"Record validi presenti: {len(records)}\n"
               f"Notifiche da verificare: {reservations}\n"
-              "Nessun collegamento live ad Amazon. Le fonti richiedono autorizzazione.",
-              [[_button("🔙 Menu", "menu_back")]])
+              f"Candidati da fonti autorizzate: {count if count is not None else 'da verificare'}\n\n"
+              + "\n".join(source_lines) + "\n\n"
+              "Ricerca limitata agli identificativi dei prodotti autorizzati. Nessun prezzo, immagine o post copiato. "
+              "Nessun collegamento live ad Amazon.",
+              [[_button("📋 Prodotti individuati", "adm_discovery")],
+               [_button("🔙 Menu", "menu_back")]])
         return
     _menu(chat_id, "Fonti offerte\n"
           f"Importazione dati autorizzati: {'ATTIVA' if independent else 'DISATTIVA'}\n"
@@ -332,6 +346,20 @@ def show_sources(chat_id):
 def handle_admin_callback(chat_id, data):
     if data == "adm_sources":
         show_sources(chat_id)
+        return
+    if data == "adm_discovery":
+        try:
+            records = discovery.load_inbox(get_settings(fresh=True), datetime.now(timezone.utc))
+        except (TypeError, ValueError, KeyError):
+            send_message(chat_id, "Archivio candidati da verificare.")
+            return
+        lines = ["Prodotti individuati · " + str(len(records)), "Solo identificativi, nessuna offerta verificata."]
+        for asin, item in sorted(records.items(), key=lambda pair: pair[1]["observed_at"], reverse=True)[:20]:
+            lines.append(asin + " · @" + item["source"])
+        if len(records) > 20:
+            lines.append("Mostrati i 20 più recenti.")
+        lines.append("Controlla il prodotto su Amazon e prepara una bozza originale.")
+        _menu(chat_id, "\n".join(lines), [[_button("🔙 Fonti", "adm_sources")]])
         return
     source_actions = {"adm_source_on": (SOURCE_ENABLED, "1"), "adm_source_off": (SOURCE_ENABLED, "0"),
                       "adm_channels_on": (CHANNELS_PAUSED, "0"), "adm_channels_off": (CHANNELS_PAUSED, "1")}

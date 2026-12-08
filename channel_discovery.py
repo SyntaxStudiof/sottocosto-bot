@@ -1,0 +1,205 @@
+"""Limited discovery from explicitly permitted partner channels.
+No AI, scraping Amazon pages, copying messages, images, prices, or sending posts.
+Legacy monitor/publisher remain disabled.
+"""
+import json
+import os
+import re
+from datetime import datetime, timedelta, timezone
+from contextlib import contextmanager
+from urllib.parse import urlsplit
+
+from dedup_rules import identity, date_utc
+from security import is_product_url, resolve_product_link
+from sheet_client import get_settings, get_all_rows, set_states
+
+CHANNELS = (
+    "lapaginadegliscontiDEALS", "mister_affare", "lapaginadegliscontiMODA",
+    "RisparmioGaming", "passioneapple", "RisparmiareSulWeb", "occasionissimaoffertesconti",
+)
+PERMISSION_PREFIX = "channel_permission_"
+CURSOR_PREFIX = "discovery_cursor_"
+INBOX = "channel_discovery_inbox"
+MAX_INBOX = 100
+MAX_MESSAGES = 20
+MAX_ASINS_PER_MESSAGE = 3
+MAX_SHORT_LINKS_PER_CHANNEL = 5
+URL_RE = re.compile(r"https://(?:www\.)?(?:amazon\.it|amzn\.to|amzn\.eu)/[^\s<>]+", re.I)
+
+
+def permission(settings, channel, now):
+    """Operator records documentary proof; a flag alone is not permission."""
+    try:
+        raw = settings.get(PERMISSION_PREFIX + channel.lower(), "")
+        data = json.loads(raw)
+        if not isinstance(data, dict) or data.get("authorized") is not True:
+            return None
+        if data.get("scope") != "product_identifier_discovery" or data.get("channel") != channel:
+            return None
+        if type(data.get("channel_id")) is not int or data["channel_id"] <= 0:
+            return None
+        for field in ("permission_ref", "platform_review_ref"):
+            value = data.get(field)
+            if not isinstance(value, str) or not 8 <= len(value.strip()) <= 300:
+                return None
+            if any(ord(c) < 32 for c in value):
+                return None
+        checked = datetime.fromisoformat(data["checked_at"])
+        expires = datetime.fromisoformat(data["expires_at"])
+        if checked.tzinfo is None or expires.tzinfo is None or not checked <= now < expires <= checked + timedelta(days=90):
+            return None
+        return data
+    except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
+        return None
+
+
+def authorized_context(env):
+    return (env.get("GITHUB_ACTIONS") == "true"
+            and env.get("GITHUB_REF") == "refs/heads/main"
+            and env.get("GITHUB_WORKFLOW") == "Ricerca prodotti da fonti autorizzate"
+            and env.get("GITHUB_EVENT_NAME") in {"schedule", "workflow_dispatch"})
+
+
+def load_inbox(settings, now):
+    raw = settings.get(INBOX, "")
+    data = json.loads(raw) if raw else {}
+    if not isinstance(data, dict) or len(data) > MAX_INBOX:
+        raise ValueError("Archivio candidati non valido")
+    result = {}
+    for asin, item in data.items():
+        if not isinstance(item, dict) or identity(asin) != asin or item.get("source") not in CHANNELS:
+            raise ValueError("Candidato non valido")
+        stamp = datetime.fromisoformat(item["observed_at"])
+        if stamp.tzinfo is None or stamp > now:
+            raise ValueError("Data candidato non valida")
+        if stamp > now - timedelta(hours=48) and permission(settings, item["source"], now):
+            result[asin] = {"source": item["source"], "observed_at": stamp.isoformat()}
+    return result
+
+
+def recent_products(rows, now):
+    result = set()
+    for row in rows:
+        asin = identity(row.get("ASIN"), row.get("link_affiliato"))
+        if not asin:
+            continue
+        status = str(row.get("stato", "")).upper()
+        stamp = date_utc(row.get("pubblicato_il") or row.get("aggiunto_il"))
+        if status in {"NUOVO", "APPROVATO", "IN_PUBBLICAZIONE"} or (stamp and stamp > now - timedelta(hours=48)):
+            result.add(asin)
+    return result
+
+
+def extract_asins(message, remaining_short):
+    # Read just the links needed for identification; never persist message text.
+    raw = message.text or ""
+    links = URL_RE.findall(raw[:12000])
+    for entity in getattr(message, "entities", None) or []:
+        url = getattr(entity, "url", "")
+        if isinstance(url, str) and is_product_url(url):
+            links.append(url)
+    found = set()
+    for url in dict.fromkeys(links):
+        url = url.rstrip(".,);]")
+        if not is_product_url(url):
+            continue
+        asin = identity(None, url)
+        if not asin and urlsplit(url).hostname in {"amzn.to", "amzn.eu"} and remaining_short[0] > 0:
+            remaining_short[0] -= 1
+            try:
+                asin, _ = resolve_product_link(url, timeout=5, max_redirects=3)
+            except Exception:
+                continue
+        if asin and identity(asin) == asin:
+            found.add(asin)
+        if len(found) >= MAX_ASINS_PER_MESSAGE:
+            break
+    return found
+
+
+@contextmanager
+def open_client(env):
+    from telethon.sync import TelegramClient
+    from telethon.sessions import StringSession
+    api_id = int(env["TELEGRAM_API_ID"])
+    # Do not invoke an interactive sign-in or join a channel.
+    client = TelegramClient(StringSession(env["TELEGRAM_SESSION_STRING"]), api_id, env["TELEGRAM_API_HASH"])
+    try:
+        client.connect()
+        if not client.is_user_authorized():
+            raise RuntimeError("Sessione non autorizzata")
+        yield client
+    finally:
+        client.disconnect()
+
+
+def run(env, now=None):
+    if not authorized_context(env):
+        return {"state": "disabled"}
+    now = now or datetime.now(timezone.utc)
+    settings = get_settings(fresh=True)
+    allowed = [c for c in CHANNELS if permission(settings, c, now)]
+    if not allowed:
+        # No authorization, no Telegram connection, no credential use or writes.
+        return {"state": "no_authorized_sources", "sources": 0}
+    inbox = load_inbox(settings, now)
+    rows, _ = get_all_rows(fresh=True)
+    excluded = recent_products(rows, now)
+    counts = {"state": "ok", "sources": 0, "messages": 0, "new": 0, "errors": 0}
+    with open_client(env) as client:
+        for channel in allowed:
+            settings = get_settings(fresh=True)
+            current = permission(settings, channel, now)
+            if not current:
+                continue
+            try:
+                # Resolve canonical identity first; no reading from recycled usernames.
+                entity = client.get_entity(channel)
+                if getattr(entity, "id", None) != current["channel_id"] or not getattr(entity, "broadcast", False):
+                    counts["errors"] += 1
+                    continue
+                cursor_key = CURSOR_PREFIX + channel.lower()
+                last = int(settings.get(cursor_key, "") or "0")
+                if last < 0:
+                    raise ValueError("Cursore non valido")
+                kwargs = {"limit": MAX_MESSAGES}
+                if last:
+                    kwargs.update(min_id=last, reverse=True)
+                updates = {}
+                remaining_short = [MAX_SHORT_LINKS_PER_CHANNEL]
+                high = last
+                for message in client.iter_messages(entity, **kwargs):
+                    high = max(high, message.id)
+                    counts["messages"] += 1
+                    stamp = message.date
+                    if not stamp.tzinfo or not now - timedelta(hours=24) <= stamp <= now:
+                        continue
+                    for asin in extract_asins(message, remaining_short):
+                        if asin not in inbox and asin not in excluded and len(inbox) + len(updates) < MAX_INBOX:
+                            updates[asin] = {"source": channel, "observed_at": now.isoformat()}
+                # Revalidate scope and revocation before persistence.
+                latest = get_settings(fresh=True)
+                check_time = datetime.now(timezone.utc)
+                if now > check_time:
+                    check_time = now
+                if permission(latest, channel, check_time) != current:
+                    continue
+                inbox.update(updates)
+                set_states({INBOX: json.dumps(inbox, separators=(",", ":")),
+                            cursor_key: str(high)}, fresh=True)
+                counts["sources"] += 1
+                counts["new"] += len(updates)
+            except Exception:
+                counts["errors"] += 1
+    return counts
+
+
+if __name__ == "__main__":
+    try:
+        result = run(os.environ)
+        print("Discovery counters: " + json.dumps(result))
+        if result.get("errors"):
+            raise SystemExit(1)
+    except Exception as exc:
+        print("Discovery not confirmed: " + type(exc).__name__)
+        raise SystemExit(1) from None
