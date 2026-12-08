@@ -8,6 +8,7 @@ from bs4 import BeautifulSoup
 
 from config import TELEGRAM_BOT_TOKEN, TELEGRAM_CHANNEL_ID, AUTO_APPROVAL_ENABLED, AFFILIATE_TAG
 from release_mode import MANUAL_STAGE
+import editorial_drafts as editorial
 from security import is_product_url, is_amazon_image, fetch_product_page, is_asin, resolve_product_link
 from urllib.parse import urlsplit
 from offer_images import lookup_authorized_image
@@ -59,7 +60,7 @@ def _immagine_alta_qualita(url):
 
 
 def send_message(chat_id, text, reply_markup=None, parse_mode=None):
-    data = {"chat_id": chat_id, "text": text}
+    data = {"chat_id": chat_id, "text": text, "disable_web_page_preview": True}
     if reply_markup:
         data["reply_markup"] = reply_markup
     if parse_mode:
@@ -211,8 +212,9 @@ def handle_start(chat_id):
               "Modalità: MANUALE (fase 1)\n"
               "Pubblicazioni: DISABILITATE\n"
               "Monitor: DISABILITATO\n"
-              "Puoi aggiungere offerte, consultare la coda e le statistiche.",
-              [[_button("➕ Aggiungi", "menu_aggiungi"), _button("📋 Coda", "adm_queue_0")],
+              "Prepara bozze editoriali senza API, prezzi o immagini. Nessun invio pubblico.",
+              [[_button("✍️ Nuova bozza", "menu_draft"), _button("🗓 Bozze", "draft_list_0")],
+               [_button("➕ Aggiungi", "menu_aggiungi"), _button("📋 Coda", "adm_queue_0")],
                [_button("⚠ Invii incerti", "adm_uncertain_0"), _button("📦 Escluse", "adm_hidden_0")],
                [_button("📊 Statistiche", "adm_stats_1"), _button("📋 Riepilogo", "menu_recap")],
                [_button("🔎 Fonti offerte", "adm_sources")],
@@ -697,6 +699,97 @@ def handle_pending_reply(chat_id, text):
     return True
 
 
+def draft_help(chat_id):
+    send_message(chat_id, "BOZZA EDITORIALE PRIVATA — SENZA API\n"
+                 "Crea un link completo con SiteStripe, poi invia un unico messaggio così:\n\n"
+                 "/bozza\n"
+                 "Link completo SiteStripe del prodotto\n"
+                 "Titolo originale del prodotto\n"
+                 "Una breve descrizione originale e utile al lettore\n"
+                 "GG/MM/AAAA HH:MM (facoltativo; ora italiana)\n\n"
+                 "Non indicare prezzi, sconti o disponibilità. Nessuna immagine obbligatoria. "
+                 "La data serve a organizzare le bozze: non programma un invio pubblico. "
+                 "Prima di usare il testo verifica che la destinazione sia ammessa da Amazon.")
+
+
+def handle_draft(chat_id, raw):
+    if not raw.strip():
+        draft_help(chat_id)
+        return
+    try:
+        record = editorial.make_draft(raw, AFFILIATE_TAG)
+    except ValueError as exc:
+        send_message(chat_id, str(exc))
+        return
+    settings = get_settings(fresh=True)
+    key = editorial.PREFIX + record["asin"]
+    if settings.get(key):
+        send_message(chat_id, "Esiste già una bozza per questo prodotto. Aprila da Bozze o eliminala prima di ricrearla.")
+        return
+    if sum(bool(value) for k, value in settings.items() if k.startswith(editorial.PREFIX)) >= editorial.MAX_DRAFTS:
+        send_message(chat_id, "Archivio pieno: elimina una bozza non più necessaria.")
+        return
+    set_states({key: json.dumps(record, ensure_ascii=False)}, fresh=True)
+    show_draft(chat_id, record["asin"])
+
+
+def show_drafts(chat_id, page=0):
+    records = editorial.drafts(get_settings(fresh=True), AFFILIATE_TAG)
+    visible, page, last = page_items(records, page)
+    now = datetime.now(timezone.utc)
+    lines = [f"Bozze editoriali private · {len(records)}", f"Pagina {page + 1}/{last + 1}",
+             "Date in ora italiana. Nessuna pubblicazione automatica."]
+    buttons = []
+    for index, record in enumerate(visible, 1):
+        due = datetime.fromisoformat(record["planned_at"]) <= now
+        lines.append(f"\n{index}. {record['title']}\n{editorial.local_label(record)} · {'DA RIVEDERE' if due else 'PIANIFICATA'}")
+        buttons.append([_button(f"{index}. Apri bozza", "draft_view_" + record["asin"])])
+    nav = []
+    if page > 0:
+        nav.append(_button("◀", f"draft_list_{page - 1}"))
+    if page < last:
+        nav.append(_button("▶", f"draft_list_{page + 1}"))
+    if nav:
+        buttons.append(nav)
+    buttons.extend([[_button("✍️ Nuova bozza", "menu_draft")], [_button("🔙 Menu", "menu_back")]])
+    _menu(chat_id, "\n".join(lines), buttons)
+
+
+def show_draft(chat_id, asin):
+    key = editorial.PREFIX + asin
+    record = editorial.read_draft(key, get_settings(fresh=True).get(key, ""), AFFILIATE_TAG)
+    if record is None:
+        send_message(chat_id, "Bozza non disponibile.")
+        return
+    _menu(chat_id, "ANTEPRIMA PRIVATA — NON PUBBLICATA\n"
+          f"Data prevista (Italia): {editorial.local_label(record)}\n"
+          "Rivedi testo e destinazione ammessa prima di usare il contenuto.\n\n"
+          + editorial.preview(record),
+          [[_button("Elimina bozza", "draft_askdelete_" + asin)],
+           [_button("🗓 Bozze", "draft_list_0"), _button("🔙 Menu", "menu_back")]])
+
+
+def handle_draft_callback(chat_id, data):
+    page = re.fullmatch(r"draft_list_(\d{1,6})", data)
+    if page:
+        show_drafts(chat_id, int(page.group(1)))
+        return
+    match = re.fullmatch(r"draft_(view|askdelete|delete)_([A-Z0-9]{10})", data)
+    if not match:
+        send_message(chat_id, "Azione bozza non valida.")
+        return
+    action, asin = match.groups()
+    if action == "view":
+        show_draft(chat_id, asin)
+    elif action == "askdelete":
+        _menu(chat_id, "Eliminare definitivamente questa bozza privata? Le offerte e lo storico non cambiano.",
+              [[_button("Conferma eliminazione", "draft_delete_" + asin)],
+               [_button("Annulla", "draft_view_" + asin)]])
+    else:
+        set_states({editorial.PREFIX + asin: ""}, fresh=True)
+        show_drafts(chat_id)
+
+
 def handle_callback_query(callback_query):
     callback_id = callback_query["id"]
     data = callback_query.get("data", "")
@@ -708,6 +801,14 @@ def handle_callback_query(callback_query):
     if data.startswith("adm_"):
         answer_callback(callback_id)
         handle_admin_callback(chat_id, data)
+        return
+
+    if data == "menu_draft" or data.startswith("draft_"):
+        answer_callback(callback_id)
+        if data == "menu_draft":
+            draft_help(chat_id)
+        else:
+            handle_draft_callback(chat_id, data)
         return
 
     # --- PULSANTI MENU ---
@@ -735,6 +836,9 @@ def handle_callback_query(callback_query):
 
     # --- FLUSSO ESISTENTE: Approva/Scarta offerte monitorate ---
     if data.startswith("approva_"):
+        if MANUAL_STAGE:
+            answer_callback(callback_id, "Vecchie proposte sospese. Crea una nuova bozza con /bozza.")
+            return
         candidate_id = data[len("approva_"):]
         if not re.fullmatch(r"[A-Za-z0-9_]{1,56}", candidate_id):
             answer_callback(callback_id, "Candidato non valido.")

@@ -48,3 +48,7 @@ Al primo deploy in produzione l'attivazione si è fermata (HTTP 409), al secondo
 ## Correzione menu fase 1
 
 Il comando reale /start è stato verificato dall'amministratore e nei log Render. Il menu precedente mostrava preferenze interne anziché stato del deployment. MANUAL_STAGE rende esplicita la modalità, nasconde i controlli di riattivazione e rifiuta callback dei vecchi pulsanti senza scritture. I workflow restano disabilitati; nessuna nuova registrazione webhook richiesta per questo aggiornamento. Vedi AMAZON_SOURCE_GATE.md per le condizioni di fase 2.
+
+## Modalità provvisoria pre-Creators API
+
+Archivio editoriale privato /bozza e /bozze, con data pianificata, dedup per ASIN e anteprima senza immagini, prezzi o disponibilità. Nessun nuovo servizio, token, tab o colonna; record separati da pubblicazione nel Config esistente. Disattivata anteprima URL nei messaggi del bot per evitare immagini automatiche. Non è pubblicazione programmata attiva: occorrono destinazione autorizzata e verifica delle regole. Nessun cambio al webhook e alle automazioni operative.

@@ -200,6 +200,30 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(self.rows()[0]["stato"], "PUBBLICATO")
         self.bot.send_photo.assert_awaited_once()
 
+    def test_editorial_draft_private_only_and_duplicate_safe(self):
+        link = LINK + "?tag=" + cmd.AFFILIATE_TAG
+        message = "/bozza\n" + link + "\nNotebook per lo studio\nUtile per scrittura e navigazione."
+        with patch.object(cmd, "MANUAL_STAGE", True):
+            self.update(text=message)
+            self.assertIn("ANTEPRIMA PRIVATA", self.sent[-1][1]["text"])
+            self.assertTrue(self.sent[-1][1]["disable_web_page_preview"])
+            self.assertEqual(len(self.rows()), 0)
+            record = sc.get_state("editorial_draft_" + ASIN)
+            self.assertTrue(record)
+            self.update(text=message)
+            self.assertIn("Esiste già", self.sent[-1][1]["text"])
+            self.assertEqual(sc.get_state("editorial_draft_" + ASIN), record)
+            self.update(text="/bozze")
+            self.assertIn("Bozze editoriali private", self.sent[-1][1]["text"])
+            self.update(callback="draft_askdelete_" + ASIN)
+            self.assertTrue(sc.get_state("editorial_draft_" + ASIN))
+            self.update(callback="draft_delete_" + ASIN)
+            self.assertFalse(sc.get_state("editorial_draft_" + ASIN))
+            self.update(callback="approva_legacyfixture")
+            self.assertFalse(sc.get_state_json("pending_123"))
+        self.bot.send_photo.assert_not_awaited()
+        self.assertTrue(all(str(data.get("chat_id", 123)) == "123" for _, data in self.sent))
+
     def test_manual_menu_invalid_link_preserves_prompt(self):
         self.update(callback="menu_aggiungi")
         self.update(text="not a link")

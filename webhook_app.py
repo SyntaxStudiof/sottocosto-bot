@@ -19,6 +19,8 @@ from telegram_commands import (
     handle_cancel,
     handle_retry,
     show_statistics,
+    handle_draft,
+    show_drafts,
 )
 
 app = Flask(__name__)
@@ -56,6 +58,10 @@ def _dispatch(update):
         handle_start(chat_id)
     elif text == "/statistiche":
         show_statistics(chat_id)
+    elif text == "/bozze":
+        show_drafts(chat_id)
+    elif text == "/bozza" or text.startswith("/bozza ") or text.startswith("/bozza\n"):
+        handle_draft(chat_id, text[len("/bozza"):].strip())
     elif text == "/annulla":
         handle_cancel(chat_id)
     elif text == "/riprova":
