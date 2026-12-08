@@ -738,7 +738,7 @@ def show_drafts(chat_id, page=0):
     visible, page, last = page_items(records, page)
     now = datetime.now(timezone.utc)
     lines = [f"Bozze editoriali private · {len(records)}", f"Pagina {page + 1}/{last + 1}",
-             "Date in ora italiana. Nessuna pubblicazione automatica."]
+             "Date in ora italiana. Nessuna pubblicazione automatica. Promemoria privato mattutino se ci sono bozze da rivedere."]
     buttons = []
     for index, record in enumerate(visible, 1):
         due = datetime.fromisoformat(record["planned_at"]) <= now
