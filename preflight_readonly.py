@@ -1,4 +1,5 @@
 """Read-only production compatibility checks; never log IDs, secrets or rows."""
+import hashlib
 import json
 import os
 import re
@@ -91,6 +92,9 @@ def check_sheets():
         client.set_timeout(15)
         sheet = client.open_by_key(os.environ["GOOGLE_SHEET_ID"])
         result("Google Sheets read-only access", True)
+        result("Production sheet matches verified backup source",
+               hashlib.sha256(sheet.id.encode()).hexdigest() ==
+               "c1ad13a5c080dea6050c57d5fdc1fbf4af17111c6870c5e8b29ff17529c8d79c")
     except Exception:
         result("Google Sheets read-only access", False)
         return

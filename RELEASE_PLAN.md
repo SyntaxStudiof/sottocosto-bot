@@ -28,3 +28,7 @@ Nessuna modifica a produzione, credenziali, Render o Telegram è autorizzata dal
 ## Aggiornamento preparazione ambiente
 
 Backup del codice verificato sul branch backup/production-before-hardening-2026-12-08. Preflight reale run 48119002983 con zero errori bloccanti, owner ID già presente in GitHub e chat privata valida, URL Render corretto, zero update pendenti al momento del controllo. Da coordinare max_connections=1. I valori dei segreti non sono stati esportati. Non è stato creato un backup dei dati: occorre accesso a Google Drive del titolare oppure una copia privata effettuata dal titolare. Non esportare il foglio tramite log, artifact pubblico o chat non autorizzata. Nessuna modifica al servizio Render.
+
+## Controllo backup e ultimo blocco
+
+Copia nativa privata Drive completata e verificata tramite confronto dei valori/formule di tutte le righe delle due schede. Nessun dato o ID Drive viene riportato nel repository. Il preflight confronta l'impronta del foglio live con quella della fonte del backup. Ripetere backup in finestra di rilascio se i dati cambiano. Nessuna fonte autorizzata immagini/prezzi attiva al controllo; non promettere automazione fino a collegamento autorizzato. Il connettore GitHub non consente di leggere il valore TELEGRAM_OWNER_CHAT_ID; il proprietario deve fornire l'ID numerico della propria chat o inserirlo in Render. Non utilizzare l'ID del canale o valori ipotizzati. Nessuna registrazione webhook o modifica Render effettuata.
