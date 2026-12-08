@@ -12,7 +12,7 @@ Il workflow dedicato sul branch di sviluppo usa soltanto i segreti GitHub esiste
 - Backup completo del foglio originale (Foglio1 e Config, tutte le schede e storico) in archivio privato controllato dal titolare. Non caricare dati o credenziali in artifact del repository pubblico. Verificare apertura e completezza, non soltanto il nome. Nessun backup dati effettuato da questo documento.
 - Render: le sette chiavi dirette esistenti vanno preservate. TELEGRAM_OWNER_CHAT_ID non rilevato; recuperare il valore dal titolare o dalla configurazione originale in modo privato (GitHub non mostra il valore del secret). Impostarlo senza deploy soltanto dopo verifica. Non sostituirlo con l'ID canale. Verificare eventuali env group.
 - TELEGRAM_WEBHOOK_SECRET non rilevato direttamente: se non presente in gruppi, riutilizzare HMAC derivato dal token esistente come da webhook_guard.py. Il segreto non deve comparire in chat, repository o log. Render e GitHub devono usare lo stesso token. getWebhookInfo non rivela il segreto già registrato.
-- Impostare start command gunicorn --workers 1 --threads 1 --timeout 120 --bind 0.0.0.0:$PORT webhook_app:app (verificare comando compatibile sul servizio). Conservare piano Free, nessuna nuova risorsa. Health check / solo dopo separazione del publisher. Il connettore non offre modifica diretta del comando di avvio: usare dashboard se necessario.
+- Il branch di sviluppo contiene gunicorn.conf.py, caricato dal comando esistente gunicorn webhook_app:app. Impone un worker sync, un thread e timeout 120s; il test verifica i default Render documentati. Verificare l'assenza di override effettivi a rilascio; conservare il piano Free. Nessun cambiamento Render necessario per questa configurazione se il comando e i default restano quelli rilevati. Health check / solo dopo separazione del publisher.
 - Fonte immagini e prezzi autorizzata: verifica licenza, disponibilità e scadenza. Senza fonte non si può promettere auto-approvazione; lasciare importatore indipendente disattivo e verificare flusso manuale. Rilascio con funzioni limitate richiede scelta esplicita.
 
 ## Gate 3 - finestra coordinata, solo dopo approvazione
@@ -24,3 +24,7 @@ Il workflow dedicato sul branch di sviluppo usa soltanto i segreti GitHub esiste
 5. Se fallisce, non riattivare il vecchio publisher automaticamente. Ripristinare commit/config compatibile e coordinare webhook senza riaprire accessi non autenticati; i messaggi e le scritture già avvenute non vengono annullati dal rollback. Non ripristinare il foglio alla cieca.
 
 Nessuna modifica a produzione, credenziali, Render o Telegram è autorizzata dal semplice preflight. Nessun nuovo abbonamento.
+
+## Aggiornamento preparazione ambiente
+
+Backup del codice verificato sul branch backup/production-before-hardening-2026-12-08. Preflight reale run 48119002983 con zero errori bloccanti, owner ID già presente in GitHub e chat privata valida, URL Render corretto, zero update pendenti al momento del controllo. Da coordinare max_connections=1. I valori dei segreti non sono stati esportati. Non è stato creato un backup dei dati: occorre accesso a Google Drive del titolare oppure una copia privata effettuata dal titolare. Non esportare il foglio tramite log, artifact pubblico o chat non autorizzata. Nessuna modifica al servizio Render.
