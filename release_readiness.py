@@ -3,7 +3,7 @@ import hashlib
 import hmac
 import os
 
-RELEASE_MARKER = "sottocosto-hardening-stage1-v1"
+RELEASE_MARKER = "sottocosto-hardening-stage1-v2"
 TARGET_URL = "https://sottocosto-bot.onrender.com"
 WEBHOOK_PATH = "/webhook"
 SECRET_HEADER = "X-Telegram-Bot-Api-Secret-Token"
@@ -44,3 +44,20 @@ def handshake_payload(secret, env):
     if not all(values.values()):
         raise ValueError("Configurazione incompleta")
     return {label: proof(secret, label, value.strip()) for label, value in values.items()}
+
+
+def canonical_channel(token, channel):
+    """Resolve only through Telegram; do not log raw identifiers or responses."""
+    import requests
+    if not token or not channel or not channel.strip():
+        raise ValueError("Missing channel")
+    response = requests.post(
+        f"https://api.telegram.org/bot{token}/getChat",
+        json={"chat_id": channel.strip()}, timeout=12, allow_redirects=False)
+    if response.status_code != 200:
+        raise ValueError("Channel lookup failed")
+    data = response.json()
+    chat = data.get("result", {})
+    if not data.get("ok") or chat.get("type") != "channel" or type(chat.get("id")) is not int:
+        raise ValueError("Channel not verified")
+    return str(chat["id"])

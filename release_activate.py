@@ -4,7 +4,7 @@ import time
 
 import requests
 
-from release_readiness import RELEASE_MARKER, TARGET_URL, WEBHOOK_PATH, SECRET_HEADER, handshake_payload
+from release_readiness import RELEASE_MARKER, TARGET_URL, WEBHOOK_PATH, SECRET_HEADER, handshake_payload, canonical_channel, proof
 from security import valid_webhook_secret
 from webhook_guard import expected_secret
 
@@ -29,12 +29,20 @@ def readiness(secret, payload, attempts=45):
             response = requests.post(TARGET_URL + "/release-ready",
                                      headers={SECRET_HEADER: secret},
                                      json=payload, timeout=20, allow_redirects=False)
-            if response.status_code == 200 and response.json().get("release") == RELEASE_MARKER:
-                return
+            if response.status_code == 200:
+                data = response.json()
+                checks = data.get("checks", {})
+                if (data.get("release") == RELEASE_MARKER and
+                    checks.get("owner") is True and checks.get("sheet") is True and
+                    type(checks.get("channel")) is bool):
+                    print("PASS Render configuration owner and sheet", flush=True)
+                    print(("PASS " if checks["channel"] else "WARN ") +
+                          "Render channel identity comparison; publication remains disabled", flush=True)
+                    return
             if response.status_code == 409:
                 data = response.json()
                 checks = data.get("checks", {})
-                if isinstance(checks, dict) and all(type(checks.get(k)) is bool for k in ("owner", "sheet", "channel")):
+                if data.get("release") == RELEASE_MARKER and isinstance(checks, dict) and all(type(checks.get(k)) is bool for k in ("owner", "sheet", "channel")):
                     for label in ("owner", "sheet", "channel"):
                         print(("PASS " if checks[label] else "FAIL ") + "Render configuration " + label, flush=True)
                     raise ValueError("Render configuration does not match")
@@ -57,12 +65,14 @@ def activate(env):
     if not token or not valid_webhook_secret(secret, secret):
         raise ValueError("Missing credentials")
     payload = handshake_payload(secret, env)
+    canonical = canonical_channel(token, env.get("TELEGRAM_CHANNEL_ID", ""))
+    payload["channel_canonical"] = proof(secret, "channel_canonical", canonical)
     webhook_url = TARGET_URL + WEBHOOK_PATH
     info = telegram("getWebhookInfo", token)
     if not isinstance(info, dict) or info.get("url") != webhook_url:
         raise ValueError("Unexpected current webhook URL")
     # Never mutate Telegram until the new Render version proves it has the
-    # same token, private owner, spreadsheet and channel configuration.
+    # same token, private owner and spreadsheet configuration. Channel is advisory in manual stage 1.
     readiness(secret, payload)
     # Verify missing secret fails closed. Empty body cannot mutate any state.
     response = requests.post(webhook_url, json={}, timeout=15, allow_redirects=False)

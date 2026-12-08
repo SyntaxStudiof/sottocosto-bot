@@ -38,9 +38,27 @@ class ActivationTests(unittest.TestCase):
             self.assertEqual(mismatch.json, {"checks": {"owner": False, "sheet": True, "channel": True}})
             response = client.post("/release-ready", json=self.payload, headers=headers)
             self.assertEqual(response.status_code, 200)
-            self.assertEqual(response.json, {"release": readiness.RELEASE_MARKER})
+            self.assertEqual(response.json, {"release": readiness.RELEASE_MARKER, "checks": {"owner": True, "sheet": True, "channel": True}})
             get.assert_not_called()
             put.assert_not_called()
+
+    def test_equivalent_channel_identifiers(self):
+        env = {**self.env, "TELEGRAM_CHANNEL_ID": "@fixture"}
+        payload = {**self.payload, "channel_canonical": readiness.proof(self.secret, "channel_canonical", "-100123")}
+        with patch.dict(os.environ, env, clear=True), patch.object(webhook_app, "OWNER_CHAT_ID", "123"), patch.object(webhook_app, "canonical_channel", return_value="-100123"):
+            response = webhook_app.app.test_client().post("/release-ready", json=payload, headers={readiness.SECRET_HEADER: self.secret})
+            self.assertEqual(response.status_code, 200)
+            self.assertTrue(response.json["checks"]["channel"])
+
+    def test_wrong_channel_does_not_block_manual_stage(self):
+        env = {**self.env, "TELEGRAM_CHANNEL_ID": "@other"}
+        payload = {**self.payload, "channel_canonical": readiness.proof(self.secret, "channel_canonical", "-100123")}
+        with patch.dict(os.environ, env, clear=True), patch.object(webhook_app, "OWNER_CHAT_ID", "123"), patch.object(webhook_app, "canonical_channel", return_value="-100456"):
+            response = webhook_app.app.test_client().post("/release-ready", json=payload, headers={readiness.SECRET_HEADER: self.secret})
+            self.assertEqual(response.status_code, 200)
+            self.assertFalse(response.json["checks"]["channel"])
+            self.assertTrue(response.json["checks"]["owner"])
+            self.assertTrue(response.json["checks"]["sheet"])
 
     def test_branch_gate_prevents_any_requests(self):
         with patch.object(activate, "telegram") as tg:
@@ -49,13 +67,13 @@ class ActivationTests(unittest.TestCase):
             tg.assert_not_called()
 
     def test_unready_render_never_registers_webhook(self):
-        with patch.object(activate, "telegram", return_value={"url": self.url}) as tg, patch.object(activate, "readiness", side_effect=RuntimeError("unready")):
+        with patch.object(activate, "canonical_channel", return_value="-100123"), patch.object(activate, "telegram", return_value={"url": self.url}) as tg, patch.object(activate, "readiness", side_effect=RuntimeError("unready")):
             with self.assertRaises(RuntimeError):
                 activate.activate(self.env)
             tg.assert_called_once_with("getWebhookInfo", self.env["TELEGRAM_BOT_TOKEN"])
 
     def test_unauthenticated_endpoint_must_reject(self):
-        with patch.object(activate, "telegram", return_value={"url": self.url}) as tg, patch.object(activate, "readiness"), patch.object(activate.requests, "post", return_value=MagicMock(status_code=200)):
+        with patch.object(activate, "canonical_channel", return_value="-100123"), patch.object(activate, "telegram", return_value={"url": self.url}) as tg, patch.object(activate, "readiness"), patch.object(activate.requests, "post", return_value=MagicMock(status_code=200)):
             with self.assertRaises(ValueError):
                 activate.activate(self.env)
             self.assertEqual(tg.call_count, 1)
@@ -74,6 +92,6 @@ class ActivationTests(unittest.TestCase):
             return {"url": self.url, "max_connections": 1, "allowed_updates": ["message"]}
         def ready(*args):
             calls.append("readiness")
-        with patch.object(activate, "telegram", side_effect=telegram), patch.object(activate, "readiness", side_effect=ready), patch.object(activate.requests, "post", return_value=MagicMock(status_code=403)):
+        with patch.object(activate, "canonical_channel", return_value="-100123"), patch.object(activate, "telegram", side_effect=telegram), patch.object(activate, "readiness", side_effect=ready), patch.object(activate.requests, "post", return_value=MagicMock(status_code=403)):
             activate.activate(self.env)
         self.assertEqual(calls, ["getWebhookInfo", "readiness", "setWebhook", "getWebhookInfo"])

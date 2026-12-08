@@ -8,7 +8,7 @@ from flask import Flask, request
 from config import TELEGRAM_BOT_TOKEN
 from security import owner_update, valid_webhook_secret
 from webhook_guard import expected_secret, reserve_update, JOURNAL_KEY
-from release_readiness import RELEASE_MARKER, SECRET_HEADER, configuration_checks
+from release_readiness import RELEASE_MARKER, SECRET_HEADER, configuration_checks, canonical_channel, proof
 from sheet_client import get_state, set_states
 from telegram_commands import (
     handle_aggiungi,
@@ -102,11 +102,23 @@ def release_ready():
     secret = expected_secret(os.environ)
     if not valid_webhook_secret(secret, request.headers.get(SECRET_HEADER, "")):
         return "", 403
-    checks = configuration_checks(request.get_json(silent=True), secret, OWNER_CHAT_ID)
-    if not all(checks.values()):
-        # Authenticated diagnostic only: fixed boolean labels, never values.
-        return {"checks": checks}, 409
-    return {"release": RELEASE_MARKER}, 200
+    payload = request.get_json(silent=True)
+    checks = configuration_checks(payload, secret, OWNER_CHAT_ID)
+    if not checks["owner"] or not checks["sheet"]:
+        return {"release": RELEASE_MARKER, "checks": checks}, 409
+    # Channel is not used by Render's administrative-only stage 1.
+    # Resolve both representations when raw configuration differs; actual
+    # disagreement must block later publication, not private administration.
+    if not checks["channel"]:
+        import hmac
+        try:
+            canonical = canonical_channel(TELEGRAM_BOT_TOKEN, os.environ.get("TELEGRAM_CHANNEL_ID", ""))
+            supplied = payload.get("channel_canonical", "")
+            checks["channel"] = bool(isinstance(supplied, str) and supplied.isascii() and
+                                     hmac.compare_digest(proof(secret, "channel_canonical", canonical), supplied))
+        except Exception:
+            checks["channel"] = False
+    return {"release": RELEASE_MARKER, "checks": checks}, 200
 
 
 @app.route("/")
