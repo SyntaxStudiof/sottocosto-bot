@@ -16,8 +16,7 @@ from sheet_client import get_settings, get_all_rows, set_states
 CHANNELS = (
     "lapaginadegliscontiDEALS", "mister_affare", "lapaginadegliscontiMODA",
     "RisparmioGaming", "passioneapple", "RisparmiareSulWeb", "occasionissimaoffertesconti",
-    "scontiamolo", "scontiofferteita", "tecnofferte", "amazontechoffers",
-    "offertepuntotech", "giutech", "offerteamazonsconti",
+    "scontiamolo", "tecnofferte", "offertepuntotech", "giutech",
 )
 PERMISSION_PREFIX = "channel_permission_"
 PIN_PREFIX = "discovery_public_id_"
