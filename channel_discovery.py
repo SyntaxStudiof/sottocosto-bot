@@ -16,6 +16,8 @@ from sheet_client import get_settings, get_all_rows, set_states
 CHANNELS = (
     "lapaginadegliscontiDEALS", "mister_affare", "lapaginadegliscontiMODA",
     "RisparmioGaming", "passioneapple", "RisparmiareSulWeb", "occasionissimaoffertesconti",
+    "scontiamolo", "scontiofferteita", "tecnofferte", "amazontechoffers",
+    "offertepuntotech", "giutech", "offerteamazonsconti",
 )
 PERMISSION_PREFIX = "channel_permission_"
 PIN_PREFIX = "discovery_public_id_"
@@ -221,6 +223,7 @@ def run(env, now=None):
     counts = {"state": "ok", "sources": 0, "messages": 0, "new": 0, "errors": 0, "stale": 0, "duplicates": 0}
     with open_client(env) as client:
         for channel in allowed:
+            channel_stats = {"channel": channel, "state": "pending", "messages": 0, "fresh": 0, "new": 0, "duplicates": 0, "latest_age_min": None}
             settings = get_settings(fresh=True)
             if discovery_paused(settings):
                 break
@@ -233,6 +236,7 @@ def run(env, now=None):
                 entity = client.get_entity(channel)
                 if not public_entity(entity, channel) or (pinned is not None and entity.id != pinned):
                     counts["errors"] += 1
+                    channel_stats["state"] = "identity_or_protection_rejected"
                     continue
                 cursor_key = CURSOR_PREFIX + channel.lower()
                 last = int(settings.get(cursor_key, "") or "0")
@@ -248,20 +252,26 @@ def run(env, now=None):
                 for message in client.iter_messages(entity, **kwargs):
                     high = max(high, message.id)
                     counts["messages"] += 1
+                    channel_stats["messages"] += 1
                     if getattr(message, "noforwards", False):
                         continue
                     stamp = message.date
                     if not stamp.tzinfo or stamp > now:
                         continue
+                    age = int((now - stamp).total_seconds() // 60)
+                    old_age = channel_stats["latest_age_min"]
+                    channel_stats["latest_age_min"] = age if old_age is None else min(old_age, age)
                     if stamp < now - FRESHNESS:
                         counts["stale"] += 1
                         # The iterator is newest-first, so remaining messages are older.
                         break
                     if message.id <= last:
                         continue
+                    channel_stats["fresh"] += 1
                     for asin in extract_asins(message, remaining_short):
                         if asin in excluded or asin in seen or asin in inbox or asin in updates:
                             counts["duplicates"] += 1
+                            channel_stats["duplicates"] += 1
                             continue
                         updates[asin] = {"source": channel, "observed_at": now.isoformat(),
                                          "published_at": stamp.astimezone(timezone.utc).isoformat()}
@@ -286,11 +296,18 @@ def run(env, now=None):
                             cursor_key: str(high)}, fresh=True)
                 counts["sources"] += 1
                 counts["new"] += len(updates)
+                channel_stats["state"] = "ok"
+                channel_stats["new"] = len(updates)
             except Exception as exc:
+                channel_stats["state"] = "error"
                 counts["errors"] += 1
                 if type(exc).__name__ in ("FloodWaitError", "FloodPremiumWaitError", "PeerFloodError"):
                     counts["state"] = "rate_limited"
+                    channel_stats["state"] = "rate_limited"
                     break
+            finally:
+                # Aggregate diagnostics only; never log message contents or links.
+                print("Source counters: " + json.dumps(channel_stats))
     return counts
 
 

@@ -20,6 +20,12 @@ PERMIT = {"authorized": True, "scope": "product_identifier_discovery", "channel"
 
 
 class DiscoveryTests(unittest.TestCase):
+    def test_expanded_sources_are_unique_and_expected(self):
+        self.assertEqual(len(d.CHANNELS), 14)
+        self.assertEqual(len({name.lower() for name in d.CHANNELS}), 14)
+        self.assertTrue({"scontiamolo", "scontiofferteita", "tecnofferte", "amazontechoffers",
+                         "offertepuntotech", "giutech", "offerteamazonsconti"}.issubset(d.CHANNELS))
+
     def test_pause_no_telegram_or_writes(self):
         with patch.object(d, "get_settings", return_value={d.PAUSE: "1"}), patch.object(d, "open_client") as client, patch.object(d, "set_states") as write:
             self.assertEqual(d.run(ENV, NOW)["state"], "paused")
