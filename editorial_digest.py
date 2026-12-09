@@ -34,6 +34,24 @@ def build_digest(records, now):
     return "\n".join(lines)
 
 
+def candidate_summary(settings, now, tag):
+    from channel_discovery import load_inbox
+    from candidate_review import available_facts
+    inbox = load_inbox(settings, now)
+    if not inbox:
+        return None
+    facts = available_facts(settings, now)
+    matched = sum(asin in facts for asin in inbox)
+    existing = {record["asin"] for record in drafts(settings, tag)}
+    prepared = sum(asin in existing for asin in inbox)
+    return (f"Prodotti individuati: {len(inbox)}\n"
+            f"Identità con riscontri: {matched}\n"
+            f"Da identificare: {len(inbox)-matched}\n"
+            f"Bozze editoriali presenti: {prepared}\n"
+            "Prezzi e disponibilità non verificati. Nessuna pubblicazione commerciale.\n"
+            "Apri /prepara per rivedere i prodotti.")
+
+
 def api(token, method, payload):
     if method not in ("getChat", "sendMessage"):
         raise ValueError("Metodo non consentito")
@@ -68,8 +86,11 @@ def run(env, now=None):
         if stamp >= local.date():
             return "already_attempted"
     text = build_digest(drafts(settings, tag), now)
-    if text is None:
+    summary = candidate_summary(settings, now, tag)
+    if text is None and summary is None:
         return "empty"
+    if summary:
+        text = (text + "\n\n" if text else "SOTTOCOSTO | Riepilogo privato\n\n") + summary
     chat = api(token, "getChat", {"chat_id": owner})
     if not isinstance(chat, dict) or chat.get("type") != "private" or str(chat.get("id")) != owner:
         raise ValueError("Destinazione privata non verificata")

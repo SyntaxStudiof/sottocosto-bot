@@ -213,9 +213,11 @@ def handle_start(chat_id):
         _menu(chat_id, "SOTTOCOSTO | Amministrazione\n"
               "Modalità: MANUALE (fase 1)\n"
               "Pubblicazioni: DISABILITATE\n"
-              "Monitor: DISABILITATO\n"
-              "Prepara bozze editoriali senza API, prezzi o immagini. Nessun invio pubblico.",
-              [[_button("✍️ Nuova bozza", "menu_draft"), _button("🗓 Bozze", "draft_list_0")],
+              "Monitor: DISABILITATO (commerciale)\n"
+              "Ricerca prodotti: programmata, stato in Fonti offerte.\n"
+              "Preparazione privata senza prezzi o immagini. Nessun invio pubblico.",
+              [[_button("🔎 Prodotti individuati", "adm_discovery")],
+               [_button("✍️ Nuova bozza", "menu_draft"), _button("🗓 Bozze", "draft_list_0")],
                [_button("➕ Aggiungi", "menu_aggiungi"), _button("📋 Coda", "adm_queue_0")],
                [_button("⚠ Invii incerti", "adm_uncertain_0"), _button("📦 Escluse", "adm_hidden_0")],
                [_button("📊 Statistiche", "adm_stats_1"), _button("📋 Riepilogo", "menu_recap")],
@@ -358,7 +360,7 @@ def candidate_items():
     now = datetime.now(timezone.utc)
     settings = get_settings(fresh=True)
     inbox = discovery.load_inbox(settings, now)
-    facts = review.catalog(now)
+    facts = review.available_facts(settings, now)
     existing = {r["asin"] for r in editorial.drafts(settings, AFFILIATE_TAG)}
     return review.review_items(inbox, facts, existing)
 
@@ -405,7 +407,7 @@ def show_candidate_card(chat_id, asin):
     content = review.preview(item)
     if content:
         text = ("ANTEPRIMA EDITORIALE PRIVATA — NON PUBBLICATA\n"
-                "Identità riscontrata su fonti esterne; controllare la variante Amazon.\n\n"
+                + item["fact"].get("basis", "Riscontro esterno preliminare; controllare la variante Amazon.") + "\n\n"
                 + content + "\n\nFonti del riscontro:\n" + "\n".join(item["fact"]["sources"])
                 + "\n\nNessun prezzo, disponibilità, immagine o sconto verificato. "
                 "Link neutro. Usa SiteStripe solo per una destinazione ammessa.")

@@ -8,6 +8,7 @@ on:
       - main
     paths:
       - 'channel_discovery.py'
+      - 'open_catalog.py'
       - '.github/workflows/channel-discovery.yml'
 permissions:
   contents: read
@@ -35,3 +36,9 @@ jobs:
           GOOGLE_SHEET_ID: ${{ secrets.GOOGLE_SHEET_ID }}
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
         run: python channel_discovery.py
+      - name: Identify unknown products with Wikidata open data
+        continue-on-error: true
+        env:
+          GOOGLE_SHEET_ID: ${{ secrets.GOOGLE_SHEET_ID }}
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+        run: python open_catalog.py

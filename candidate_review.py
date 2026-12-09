@@ -43,6 +43,12 @@ def catalog(now):
     return result
 
 
+def available_facts(settings, now):
+    from open_catalog import facts as open_facts
+    # Exact open-data matches take precedence over static review hints.
+    return {**catalog(now), **open_facts(settings, now)}
+
+
 def review_items(inbox, facts, existing):
     return sorted(
         [{"asin": asin, **item, "fact": facts.get(asin), "draft": asin in existing}
