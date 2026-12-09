@@ -2,7 +2,7 @@
 from datetime import datetime, timezone
 
 from config import MIN_DISCOUNT_PERCENT, DEDUP_ORE
-from dedup_rules import identity, duplicate_reason, date_utc
+from dedup_rules import identity, publication_duplicate_reason, date_utc
 from price_rules import parse_eur, discount_percent
 from publication_rules import priority_key
 from security import is_product_url, is_amazon_image
@@ -34,7 +34,7 @@ def eligible_products(rows, min_discount=MIN_DISCOUNT_PERCENT, now=None, hidden=
         asin = identity(row.get("ASIN"), row.get("link_affiliato"))
         if not asin or identity(None, row.get("link_affiliato")) != asin:
             continue
-        if duplicate_reason(asin, row.get("prezzo"), rows, hours=DEDUP_ORE, now=now, include_queue=False):
+        if publication_duplicate_reason(asin, row.get("prezzo"), rows, hours=DEDUP_ORE, now=now):
             continue
         previous = candidates.get(asin)
         if previous is None or (parse_eur(row["prezzo"]), priority_key(row, now)) < (parse_eur(previous["prezzo"]), priority_key(previous, now)):

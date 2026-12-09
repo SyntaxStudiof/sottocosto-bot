@@ -27,7 +27,7 @@ MAX_INBOX = 100
 FRESHNESS = timedelta(minutes=45)
 SEEN_TTL = timedelta(hours=48)
 SEEN_KEY = "discovery_recent_asins_v3"
-MAX_SEEN = 400
+MAX_SEEN = 800
 MAX_MESSAGES = 10
 MAX_ASINS_PER_MESSAGE = 3
 MAX_SHORT_LINKS_PER_CHANNEL = 3
@@ -219,7 +219,9 @@ def run(env, now=None):
         stamp = date_utc(item.get("observed_at"))
         if stamp and now - SEEN_TTL < stamp <= now and identity(asin) == asin:
             seen.setdefault(asin, stamp.isoformat())
-    counts = {"state": "ok", "sources": 0, "messages": 0, "new": 0, "errors": 0, "stale": 0, "duplicates": 0}
+    if len(seen) > MAX_SEEN:
+        raise ValueError("Registro duplicati pieno: nessuna nuova acquisizione")
+    counts = {"state": "ok", "sources": 0, "messages": 0, "new": 0, "errors": 0, "stale": 0, "duplicates": 0, "capacity_skips": 0}
     with open_client(env) as client:
         for channel in allowed:
             channel_stats = {"channel": channel, "state": "pending", "messages": 0, "fresh": 0, "new": 0, "duplicates": 0, "latest_age_min": None}
@@ -272,6 +274,10 @@ def run(env, now=None):
                             counts["duplicates"] += 1
                             channel_stats["duplicates"] += 1
                             continue
+                        # Never evict an unexpired ASIN to make space: fail closed.
+                        if len(seen) + len(updates) >= MAX_SEEN:
+                            counts["capacity_skips"] += 1
+                            continue
                         updates[asin] = {"source": channel, "observed_at": now.isoformat(),
                                          "published_at": stamp.astimezone(timezone.utc).isoformat()}
                 # Revalidate scope and revocation before persistence.
@@ -288,7 +294,8 @@ def run(env, now=None):
                            if date_utc(item["published_at"]) >= check_time - FRESHNESS}
                 inbox = newest({**inbox, **updates}, MAX_INBOX)
                 seen.update({asin: now.isoformat() for asin in updates})
-                seen = dict(sorted(seen.items(), key=lambda pair: (pair[1], pair[0]), reverse=True)[:MAX_SEEN])
+                if len(seen) > MAX_SEEN:
+                    raise ValueError("Registro duplicati pieno")
                 set_states({INBOX: json.dumps(inbox, separators=(",", ":")),
                             SEEN_KEY: json.dumps(seen, separators=(",", ":")),
                             PIN_PREFIX + channel.lower(): str(entity.id),

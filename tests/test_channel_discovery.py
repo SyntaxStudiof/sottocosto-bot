@@ -113,6 +113,41 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(d.load_inbox(settings,NOW+timedelta(minutes=44)),{})
         self.assertIn(ASIN,d.seen_asins(settings,NOW+timedelta(hours=1)))
 
+    def test_same_product_different_channels_and_short_link_after_restart(self):
+        settings = {}
+        client = MagicMock()
+        client.get_entity.side_effect = lambda channel: SimpleNamespace(id=d.CHANNELS.index(channel)+1, username=channel, broadcast=True)
+        def messages(entity, **kw):
+            if entity.username == d.CHANNELS[0]:
+                return [SimpleNamespace(id=1, date=NOW-timedelta(minutes=2), text="https://www.amazon.it/dp/"+ASIN+"?tag=first", entities=[])]
+            if entity.username == d.CHANNELS[1]:
+                return [SimpleNamespace(id=2, date=NOW-timedelta(minutes=1), text="https://amzn.to/example", entities=[])]
+            return []
+        client.iter_messages.side_effect = messages
+        with patch.object(d,"get_settings",side_effect=lambda **kw:dict(settings)), patch.object(d,"get_all_rows",return_value=([],None)), patch.object(d,"open_client",return_value=nullcontext(client)), patch.object(d,"set_states",side_effect=lambda values,**kw:settings.update(values)), patch.object(d,"resolve_product_link",return_value=(ASIN,"https://www.amazon.it/gp/product/"+ASIN+"?tag=second")):
+            result = d.run(ENV,NOW)
+            self.assertEqual(result["new"],1)
+            self.assertEqual(result["duplicates"],1)
+            self.assertEqual(len(d.load_inbox(settings,NOW)),1)
+            later = NOW+timedelta(hours=1)
+            client.iter_messages.side_effect = lambda entity, **kw: [SimpleNamespace(id=3,date=later-timedelta(minutes=1),text="https://www.amazon.it/dp/"+ASIN+"?tag=third",entities=[])] if entity.username == d.CHANNELS[2] else []
+            self.assertEqual(d.run(ENV,later)["new"],0)
+            self.assertEqual(d.load_inbox(settings,later),{})
+            self.assertIn(ASIN,d.seen_asins(settings,later))
+
+    def test_full_recent_ledger_never_evicts(self):
+        past = NOW-timedelta(hours=1)
+        settings = {d.SEEN_KEY:json.dumps({"B%09d"%i:past.isoformat() for i in range(d.MAX_SEEN)})}
+        client = MagicMock()
+        client.get_entity.side_effect = lambda channel: SimpleNamespace(id=d.CHANNELS.index(channel)+1, username=channel, broadcast=True)
+        client.iter_messages.side_effect = lambda entity, **kw: [SimpleNamespace(id=10,date=NOW-timedelta(minutes=1),text="https://www.amazon.it/dp/"+ASIN,entities=[])] if entity.username==CHANNEL else []
+        with patch.object(d,"get_settings",side_effect=lambda **kw:dict(settings)), patch.object(d,"get_all_rows",return_value=([],None)), patch.object(d,"open_client",return_value=nullcontext(client)), patch.object(d,"set_states",side_effect=lambda values,**kw:settings.update(values)):
+            result=d.run(ENV,NOW)
+        self.assertEqual(result["new"],0)
+        self.assertEqual(result["capacity_skips"],1)
+        self.assertEqual(len(d.seen_asins(settings,NOW)),d.MAX_SEEN)
+        self.assertNotIn(ASIN,d.seen_asins(settings,NOW))
+
     def test_old_schema_not_fresh(self):
         settings = {d.INBOX:json.dumps({ASIN:{"source":CHANNEL,"observed_at":NOW.isoformat()}}),
                     d.PIN_PREFIX+CHANNEL.lower():"123"}

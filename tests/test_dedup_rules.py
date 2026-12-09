@@ -1,7 +1,7 @@
 import unittest
 from datetime import datetime, timedelta, timezone
 
-from dedup_rules import identity, meaningful_drop, duplicate_reason, proposal_id, repeated_proposal
+from dedup_rules import identity, meaningful_drop, duplicate_reason, proposal_id, repeated_proposal, publication_duplicate_reason
 
 
 class DedupTests(unittest.TestCase):
@@ -50,6 +50,20 @@ class DedupTests(unittest.TestCase):
     def test_uncertain_send_blocks_every_price(self):
         row = {**self.row, "stato": "IN_PUBBLICAZIONE"}
         self.assertIsNotNone(duplicate_reason(self.asin, "1", [row], now=self.now, include_queue=False))
+
+    def test_published_exact_price_even_after_expiry_and_different_tag(self):
+        past = {**self.row, "stato": "SCADUTO",
+                "pubblicato_il": (self.now - timedelta(days=30)).isoformat(),
+                "link_affiliato": "https://www.amazon.it/gp/product/" + self.asin + "?tag=other"}
+        self.assertIsNotNone(publication_duplicate_reason(self.asin, "100,00", [past], now=self.now))
+        self.assertIsNone(publication_duplicate_reason(self.asin, "90", [past], now=self.now))
+
+    def test_recent_expired_publication_and_uncertain(self):
+        past = {**self.row, "stato": "SCADUTO", "pubblicato_il": self.now.isoformat()}
+        self.assertIsNotNone(publication_duplicate_reason(self.asin, "99", [past], now=self.now))
+        self.assertIsNone(publication_duplicate_reason(self.asin, "95", [past], now=self.now))
+        self.assertIsNotNone(publication_duplicate_reason(self.asin, "1", [{**past, "stato": "IN_PUBBLICAZIONE"}], now=self.now))
+        self.assertIsNone(publication_duplicate_reason(self.asin, "100", [{**self.row, "stato": "SCADUTO"}], now=self.now))
 
     def test_proposal_identity_and_window(self):
         self.assertEqual(proposal_id("a", 1, 0), proposal_id("a", 1, 0))

@@ -100,3 +100,39 @@ def repeated_proposal(record, price, hours=48, now=None):
     if old is None:
         return parse_eur(price) is None
     return not meaningful_drop(price, old)
+
+
+def publication_duplicate_reason(asin, price, rows, hours=48, now=None):
+    """Global publication guard, including expired rows with a sent timestamp.
+
+    A previously published exact ASIN/price is never repeated, even after the
+    normal cooldown. A different offer needs at least EUR 1 AND 5% improvement
+    over the lowest relevant recent price; a prior uncertain send always blocks.
+    """
+    now = now or datetime.now(timezone.utc)
+    asin = identity(asin)
+    amount = parse_eur(price)
+    if not asin or amount is None:
+        return "identificativo o prezzo non valido"
+    cutoff = now - timedelta(hours=max(1, hours))
+    recent = []
+    for row in rows:
+        if identity(row.get("ASIN"), row.get("link_affiliato")) != asin:
+            continue
+        state = str(row.get("stato") or "").strip().upper()
+        if state == "IN_PUBBLICAZIONE":
+            return "invio precedente da verificare"
+        sent_raw = str(row.get("pubblicato_il") or "").strip()
+        if state != "PUBBLICATO" and not sent_raw:
+            continue
+        previous = parse_eur(row.get("prezzo"))
+        if previous is None:
+            return "prezzo storico non verificabile"
+        if amount == previous:
+            return "ASIN e prezzo già pubblicati"
+        stamp = date_utc(sent_raw) or date_utc(row.get("aggiunto_il"))
+        if stamp is None or stamp >= cutoff:
+            recent.append(previous)
+    if recent and not meaningful_drop(amount, min(recent)):
+        return "duplicato recente: prezzo non migliorato di almeno 5% e 1 euro"
+    return None
