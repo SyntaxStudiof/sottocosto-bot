@@ -23,6 +23,10 @@ PAUSE = "discovery_public_paused"
 CURSOR_PREFIX = "discovery_cursor_"
 INBOX = "channel_discovery_inbox"
 MAX_INBOX = 100
+FRESHNESS = timedelta(minutes=45)
+SEEN_TTL = timedelta(hours=48)
+SEEN_KEY = "discovery_recent_asins_v3"
+MAX_SEEN = 400
 MAX_MESSAGES = 10
 MAX_ASINS_PER_MESSAGE = 3
 MAX_SHORT_LINKS_PER_CHANNEL = 3
@@ -107,12 +111,35 @@ def load_inbox(settings, now):
     for asin, item in data.items():
         if not isinstance(item, dict) or identity(asin) != asin or item.get("source") not in CHANNELS:
             raise ValueError("Candidato non valido")
-        stamp = datetime.fromisoformat(item["observed_at"])
-        if stamp.tzinfo is None or stamp > now:
-            raise ValueError("Data candidato non valida")
-        if stamp > now - timedelta(hours=48) and selected(settings, item["source"], now) and expected_id(settings, item["source"], now) is not None:
-            result[asin] = {"source": item["source"], "observed_at": stamp.isoformat()}
+        # Older schema recorded scan time, not publication time. Never infer freshness.
+        if "published_at" not in item:
+            continue
+        stamp = date_utc(item["published_at"])
+        observed = date_utc(item["observed_at"])
+        if stamp is None or observed is None or not stamp <= observed <= now:
+            continue
+        if now - FRESHNESS <= stamp <= now and selected(settings, item["source"], now) and expected_id(settings, item["source"], now) is not None:
+            result[asin] = {"source": item["source"], "observed_at": observed.isoformat(), "published_at": stamp.isoformat()}
     return result
+
+
+def seen_asins(settings, now):
+    raw = settings.get(SEEN_KEY, "")
+    data = json.loads(raw) if raw else {}
+    if not isinstance(data, dict) or len(data) > MAX_SEEN:
+        raise ValueError("Registro duplicati non valido")
+    result = {}
+    for asin, value in data.items():
+        stamp = date_utc(value)
+        if not identity(asin) == asin or stamp is None or stamp > now:
+            raise ValueError("Registro duplicati non valido")
+        if stamp > now - SEEN_TTL:
+            result[asin] = stamp.isoformat()
+    return result
+
+
+def newest(items, limit):
+    return dict(sorted(items.items(), key=lambda kv: (kv[1]["published_at"], kv[0]), reverse=True)[:limit])
 
 
 def recent_products(rows, now):
@@ -184,7 +211,14 @@ def run(env, now=None):
     inbox = load_inbox(settings, now)
     rows, _ = get_all_rows(fresh=True)
     excluded = recent_products(rows, now)
-    counts = {"state": "ok", "sources": 0, "messages": 0, "new": 0, "errors": 0}
+    seen = seen_asins(settings, now)
+    # Keep a short queue and a separate recent-ASIN ledger.
+    # Old candidate schema is not eligible but still counts as recent discovery.
+    for asin, item in json.loads(settings.get(INBOX) or "{}").items():
+        stamp = date_utc(item.get("observed_at"))
+        if stamp and now - SEEN_TTL < stamp <= now and identity(asin) == asin:
+            seen.setdefault(asin, stamp.isoformat())
+    counts = {"state": "ok", "sources": 0, "messages": 0, "new": 0, "errors": 0, "stale": 0, "duplicates": 0}
     with open_client(env) as client:
         for channel in allowed:
             settings = get_settings(fresh=True)
@@ -206,7 +240,8 @@ def run(env, now=None):
                     raise ValueError("Cursore non valido")
                 kwargs = {"limit": MAX_MESSAGES}
                 if last:
-                    kwargs.update(min_id=last, reverse=True)
+                    # Telegram default: newest first. Never catch up through stale backlog.
+                    kwargs.update(min_id=last)
                 updates = {}
                 remaining_short = [MAX_SHORT_LINKS_PER_CHANNEL]
                 high = last
@@ -216,11 +251,20 @@ def run(env, now=None):
                     if getattr(message, "noforwards", False):
                         continue
                     stamp = message.date
-                    if not stamp.tzinfo or not now - timedelta(hours=24) <= stamp <= now:
+                    if not stamp.tzinfo or stamp > now:
+                        continue
+                    if stamp < now - FRESHNESS:
+                        counts["stale"] += 1
+                        # The iterator is newest-first, so remaining messages are older.
+                        break
+                    if message.id <= last:
                         continue
                     for asin in extract_asins(message, remaining_short):
-                        if asin not in inbox and asin not in excluded and len(inbox) + len(updates) < MAX_INBOX:
-                            updates[asin] = {"source": channel, "observed_at": now.isoformat()}
+                        if asin in excluded or asin in seen or asin in inbox or asin in updates:
+                            counts["duplicates"] += 1
+                            continue
+                        updates[asin] = {"source": channel, "observed_at": now.isoformat(),
+                                         "published_at": stamp.astimezone(timezone.utc).isoformat()}
                 # Revalidate scope and revocation before persistence.
                 latest = get_settings(fresh=True)
                 check_time = datetime.now(timezone.utc)
@@ -230,8 +274,14 @@ def run(env, now=None):
                         or permission(latest, channel, check_time) != current
                         or expected_id(latest, channel, check_time) != pinned):
                     continue
-                inbox.update(updates)
+                # Reject candidates that have aged out during a slow scan.
+                updates = {asin: item for asin, item in updates.items()
+                           if date_utc(item["published_at"]) >= check_time - FRESHNESS}
+                inbox = newest({**inbox, **updates}, MAX_INBOX)
+                seen.update({asin: now.isoformat() for asin in updates})
+                seen = dict(sorted(seen.items(), key=lambda pair: (pair[1], pair[0]), reverse=True)[:MAX_SEEN])
                 set_states({INBOX: json.dumps(inbox, separators=(",", ":")),
+                            SEEN_KEY: json.dumps(seen, separators=(",", ":")),
                             PIN_PREFIX + channel.lower(): str(entity.id),
                             cursor_key: str(high)}, fresh=True)
                 counts["sources"] += 1

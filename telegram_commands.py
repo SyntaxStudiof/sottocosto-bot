@@ -331,7 +331,8 @@ def show_sources(chat_id):
         _menu(chat_id, "Fonti offerte | Modalità manuale\n"
               "Importazione automatica: DISABILITATA\n"
               "Monitoraggio commerciale: DISABILITATO\n"
-              f"Ricerca ASIN pubblici: {'IN PAUSA' if discovery.discovery_paused(settings) else 'PROGRAMMATA'}\n"
+              f"Ricerca ASIN pubblici: {'IN PAUSA' if discovery.discovery_paused(settings) else 'OGNI 30 MINUTI'}\n"
+              "Finestra di freschezza: ultimi 45 minuti dalla pubblicazione.\n"
               f"Record validi presenti: {len(records)}\n"
               f"Notifiche da verificare: {reservations}\n"
               f"Candidati da fonti pubbliche: {count if count is not None else 'da verificare'}\n\n"
@@ -377,12 +378,15 @@ def show_candidate_review(chat_id, page=0):
              f"Identificati tramite riscontri esterni: {identified}",
              f"Da identificare: {len(items)-identified}",
              f"Pagina {page+1}/{last+1}",
+             "Più recenti prima · solo ultimi 45 minuti dalla pubblicazione.",
              "Anteprime private: nessun prezzo o sconto verificato."]
     buttons = []
     for index, item in enumerate(visible, 1):
         label = item["fact"]["title"] if item["fact"] else item["asin"]
         state = "BOZZA ESISTENTE" if item["draft"] else ("TESTO PREPARATO" if item["fact"] else "DA IDENTIFICARE")
-        lines.append(f"\n{index}. {label}\n{state}")
+        stamp = date_utc(item.get("published_at"))
+        age = max(0, int((datetime.now(timezone.utc)-stamp).total_seconds()//60)) if stamp else None
+        lines.append(f"\n{index}. {label}\n{state}" + (f" · pubblicato {age} min fa" if age is not None else ""))
         buttons.append([_button(f"{index}. Apri", "adm_candidate_" + item["asin"])])
     nav = []
     if page > 0:

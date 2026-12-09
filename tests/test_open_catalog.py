@@ -37,7 +37,7 @@ class OpenCatalogTests(unittest.TestCase):
 
     def test_one_daily_batch_and_separate_inbox(self):
         channel = CHANNELS[0]
-        settings = {INBOX:json.dumps({ASIN:{"source":channel,"observed_at":(NOW-timedelta(minutes=1)).isoformat()}}),
+        settings = {INBOX:json.dumps({ASIN:{"source":channel,"observed_at":(NOW-timedelta(minutes=1)).isoformat(),"published_at":(NOW-timedelta(minutes=2)).isoformat()}}),
                     PIN_PREFIX+channel.lower():"123"}
         original = settings[INBOX]
         with patch.object(c,"get_settings",side_effect=lambda **kw:dict(settings)), patch.object(c,"set_states",side_effect=lambda values,**kw:settings.update(values)), patch.object(c,"query",return_value=[binding()]) as query:

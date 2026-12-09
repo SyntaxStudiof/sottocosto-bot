@@ -18,7 +18,7 @@ class CandidateReviewTests(unittest.TestCase):
         facts = review.catalog(NOW)
         asin = next(iter(facts))
         inbox = {asin: {"source": "fixture", "observed_at": NOW.isoformat()},
-                 "B000000000": {"source": "fixture", "observed_at": NOW.isoformat()}}
+                 "B000000000": {"source": "fixture", "observed_at": NOW.isoformat(), "published_at": NOW.replace(hour=19).isoformat()}}
         records = review.review_items(inbox, facts, set())
         self.assertEqual(len(records), 2)
         self.assertEqual(records[0]["asin"], asin)

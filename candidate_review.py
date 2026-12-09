@@ -53,7 +53,8 @@ def review_items(inbox, facts, existing):
     return sorted(
         [{"asin": asin, **item, "fact": facts.get(asin), "draft": asin in existing}
          for asin, item in inbox.items()],
-        key=lambda item: (item["draft"], item["fact"] is None, item["asin"]),
+        key=lambda item: (item.get("published_at", item["observed_at"]), item["fact"] is not None, item["asin"]),
+        reverse=True,
     )
 
 

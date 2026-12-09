@@ -48,7 +48,8 @@ class DiscoveryTests(unittest.TestCase):
             self.assertEqual(d.run(ENV, NOW)["new"], 1)
             self.assertEqual(d.run(ENV, NOW)["new"], 0)
         record = json.loads(settings[d.INBOX])[ASIN]
-        self.assertEqual(set(record), {"source", "observed_at"})
+        self.assertEqual(set(record), {"source", "observed_at", "published_at"})
+        self.assertEqual(record["published_at"], (NOW - timedelta(minutes=1)).isoformat())
         self.assertNotIn("Copied", settings[d.INBOX])
         self.assertEqual(settings[d.CURSOR_PREFIX + CHANNEL.lower()], "10")
 
@@ -89,6 +90,28 @@ class DiscoveryTests(unittest.TestCase):
     def test_invalid_documented_permission_is_not_bypassed(self):
         self.assertFalse(d.selected({KEY: "{}"}, CHANNEL, NOW))
         self.assertTrue(d.selected({}, CHANNEL, NOW))
+
+    def test_freshest_only_and_no_backlog(self):
+        settings = {d.CURSOR_PREFIX + CHANNEL.lower(): "1"}
+        client = MagicMock()
+        client.get_entity.side_effect = lambda channel: SimpleNamespace(id=d.CHANNELS.index(channel)+1, username=channel, broadcast=True)
+        fresh = SimpleNamespace(id=50, date=NOW-timedelta(minutes=2), text="https://www.amazon.it/dp/"+ASIN, entities=[])
+        stale = SimpleNamespace(id=40, date=NOW-timedelta(minutes=46), text="https://www.amazon.it/dp/B000000001", entities=[])
+        client.iter_messages.side_effect = lambda entity, **kw: [fresh, stale] if entity.username == CHANNEL else []
+        with patch.object(d,"get_settings",side_effect=lambda **kw:dict(settings)), patch.object(d,"get_all_rows",return_value=([],None)), patch.object(d,"open_client",return_value=nullcontext(client)), patch.object(d,"set_states",side_effect=lambda values,**kw:settings.update(values)):
+            counts = d.run(ENV,NOW)
+        self.assertEqual(counts["new"],1)
+        self.assertEqual(counts["stale"],1)
+        self.assertEqual(set(d.load_inbox(settings,NOW)),{ASIN})
+        self.assertEqual(settings[d.CURSOR_PREFIX+CHANNEL.lower()],"50")
+        self.assertNotIn("reverse",client.iter_messages.call_args_list[0].kwargs)
+        self.assertEqual(d.load_inbox(settings,NOW+timedelta(minutes=44)),{})
+        self.assertIn(ASIN,d.seen_asins(settings,NOW+timedelta(hours=1)))
+
+    def test_old_schema_not_fresh(self):
+        settings = {d.INBOX:json.dumps({ASIN:{"source":CHANNEL,"observed_at":NOW.isoformat()}}),
+                    d.PIN_PREFIX+CHANNEL.lower():"123"}
+        self.assertEqual(d.load_inbox(settings,NOW),{})
 
     def test_wrong_context_no_reads(self):
         with patch.object(d, "get_settings") as read:
