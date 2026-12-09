@@ -1,0 +1,158 @@
+"""Text-only affiliate publisher, separate from the disabled price/photo sender.
+Only reviewed editorial drafts with a current candidate and documented destination.
+No scraping, price claims, images, or reuse of other channels' copy.
+"""
+import json
+import os
+import re
+from datetime import datetime, timedelta, timezone
+from urllib.parse import urlsplit
+
+from admin_rules import PAUSE_KEY, paused
+from channel_discovery import authorized_context, discovery_paused, load_inbox
+from config import AFFILIATE_TAG
+from dedup_rules import identity, date_utc
+from editorial_drafts import drafts, DISCLOSURE
+from editorial_digest import api
+from publication_rules import in_window
+from sheet_client import get_settings, get_all_rows, set_states
+
+DESTINATION = "text_publication_destination_v1"
+SENT_PREFIX = "text_publication_asin_"
+LAST = "text_publication_last_attempt"
+MIN_INTERVAL = timedelta(minutes=30)
+
+
+def destination(settings, now):
+    try:
+        data = json.loads(settings.get(DESTINATION) or "{}")
+        if not isinstance(data, dict) or data.get("approved") is not True:
+            return None
+        channel = data.get("channel_id")
+        username = data.get("username")
+        reference = data.get("approval_ref")
+        if not isinstance(channel, str) or not re.fullmatch(r"-100[0-9]{5,17}", channel):
+            return None
+        if not isinstance(username, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{4,31}", username):
+            return None
+        if not isinstance(reference, str) or not 8 <= len(reference.strip()) <= 300 or any(ord(c)<32 for c in reference):
+            return None
+        checked = datetime.fromisoformat(data["checked_at"])
+        if checked.tzinfo is None or not checked <= now:
+            return None
+        if data.get("site") != "https://t.me/" + username:
+            return None
+        return data
+    except (TypeError, ValueError, KeyError, OverflowError):
+        return None
+
+
+def historical_asins(rows):
+    result = set()
+    for row in rows:
+        state = str(row.get("stato") or "").strip().upper()
+        if state in {"PUBBLICATO", "IN_PUBBLICAZIONE"} or row.get("pubblicato_il"):
+            # Include both valid identifiers in case a historical row disagrees.
+            for asin in (identity(row.get("ASIN")), identity(None,row.get("link_affiliato"))):
+                if asin:
+                    result.add(asin)
+    return result
+
+
+def eligible(settings, rows, now, tag):
+    if paused(settings.get(PAUSE_KEY)) or discovery_paused(settings):
+        return []
+    inbox = load_inbox(settings, now)
+    prior = historical_asins(rows)
+    result = []
+    for record in drafts(settings, tag):
+        asin = record["asin"]
+        if asin not in inbox or asin in prior or settings.get(SENT_PREFIX + asin):
+            continue
+        created = date_utc(record["created_at"])
+        planned = date_utc(record["planned_at"])
+        stamp = date_utc(inbox[asin]["published_at"])
+        if created is None or planned is None or stamp is None or not stamp <= created <= now or planned > now:
+            continue
+        result.append(record)
+    return sorted(result, key=lambda r: (inbox[r["asin"]]["published_at"],r["asin"]),reverse=True)
+
+
+def format_post(record):
+    return ("SOTTOCOSTO | Segnalazione prodotto\n\n" + record["title"] + "\n\n" + record["description"]
+            + "\n\nControlla il prezzo e la disponibilità nella scheda Amazon. Non verificati in tempo reale."
+            + "\n\nPubblicità · Link affiliato. " + DISCLOSURE)
+
+
+def run(env, clock=None):
+    if not authorized_context(env):
+        return "disabled"
+    now_fn = clock or (lambda: datetime.now(timezone.utc))
+    now = now_fn()
+    settings = get_settings(fresh=True)
+    approval = destination(settings, now)
+    if approval is None:
+        return "destination_not_documented"
+    if paused(settings.get(PAUSE_KEY)) or discovery_paused(settings):
+        return "paused"
+    if not in_window(now):
+        return "outside_window"
+    # On deployment, verify configuration only; never send on a push.
+    token = env.get("TELEGRAM_BOT_TOKEN", "")
+    channel = env.get("TELEGRAM_CHANNEL_ID", "")
+    tag = env.get("AFFILIATE_TAG", AFFILIATE_TAG)
+    if not token or channel.lower() not in {approval["channel_id"], "@" + approval["username"].lower()}:
+        return "destination_mismatch"
+    chat = api(token, "getChat", {"chat_id": channel})
+    if (not isinstance(chat, dict) or chat.get("type") != "channel"
+            or str(chat.get("id")) != approval["channel_id"]
+            or str(chat.get("username", "")).lower() != approval["username"].lower()):
+        return "destination_mismatch"
+    if env.get("GITHUB_EVENT_NAME") == "push":
+        return "destination_verified_no_send"
+    for value in (settings.get(LAST),settings.get("ultima_pubblicazione")):
+        if value:
+            stamp = date_utc(value)
+            if stamp is None or now-stamp < MIN_INTERVAL:
+                return "cooldown"
+    rows, _ = get_all_rows(fresh=True)
+    records = eligible(settings, rows, now, tag)
+    if not records:
+        return "no_eligible_reviewed_drafts"
+    record = records[0]
+    # Revalidate source freshness, draft, destination and history after network calls.
+    settings = get_settings(fresh=True)
+    rows, _ = get_all_rows(fresh=True)
+    now = now_fn()
+    if not in_window(now) or destination(settings,now) != approval or record not in eligible(settings,rows,now,tag):
+        return "changed_before_send"
+    for value in (settings.get(LAST),settings.get("ultima_pubblicazione")):
+        if value:
+            stamp=date_utc(value)
+            if stamp is None or now-stamp < MIN_INTERVAL:
+                return "cooldown"
+    key = SENT_PREFIX + record["asin"]
+    marker = {"state":"reserved", "at":now.isoformat(), "channel_id":approval["channel_id"]}
+    # The discovery workflow serializes runs. Any ambiguous attempt is permanent
+    # until reconciled by a human; do not retry blindly.
+    set_states({key:json.dumps(marker),LAST:now.isoformat()},fresh=True)
+    sent = api(token,"sendMessage",{
+        "chat_id":approval["channel_id"],
+        "text":format_post(record),
+        "link_preview_options":{"is_disabled":True},
+        "reply_markup":{"inline_keyboard":[[{"text":"Verifica il prezzo su Amazon","url":record["link"]}]]},
+    })
+    if (not isinstance(sent,dict) or type(sent.get("message_id")) is not int
+            or str((sent.get("chat") or {}).get("id")) != approval["channel_id"]):
+        raise RuntimeError("Invio non confermato")
+    marker.update(state="sent",message_id=sent["message_id"])
+    set_states({key:json.dumps(marker)},fresh=True)
+    return "sent"
+
+
+if __name__ == "__main__":
+    try:
+        print("Text publisher: " + run(os.environ))
+    except Exception as exc:
+        print("Text publisher not confirmed: " + type(exc).__name__)
+        raise SystemExit(1) from None

@@ -215,13 +215,13 @@ def handle_start(chat_id):
               "Pubblicazioni: DISABILITATE\n"
               "Monitor: DISABILITATO (commerciale)\n"
               "Ricerca prodotti: programmata, stato in Fonti offerte.\n"
-              "Preparazione privata senza prezzi o immagini. Nessun invio pubblico.",
+              "Invio testuale predisposto: richiede destinazione affiliata documentata e bozza verificata.",
               [[_button("🔎 Prodotti individuati", "adm_discovery")],
                [_button("✍️ Nuova bozza", "menu_draft"), _button("🗓 Bozze", "draft_list_0")],
                [_button("➕ Aggiungi", "menu_aggiungi"), _button("📋 Coda", "adm_queue_0")],
                [_button("⚠ Invii incerti", "adm_uncertain_0"), _button("📦 Escluse", "adm_hidden_0")],
                [_button("📊 Statistiche", "adm_stats_1"), _button("📋 Riepilogo", "menu_recap")],
-               [_button("🔎 Fonti offerte", "adm_sources")],
+               [_button("🔎 Fonti offerte", "adm_sources"), _button("Stato invio testuale", "adm_text_status")],
                [_button("🔄 Aggiorna", "menu_back")]])
         return
     settings = get_settings(fresh=True)
@@ -425,6 +425,20 @@ def show_candidate_card(chat_id, asin):
 
 
 def handle_admin_callback(chat_id, data):
+    if data == "adm_text_status":
+        from text_publisher import destination, eligible, SENT_PREFIX
+        settings = get_settings(fresh=True)
+        now = datetime.now(timezone.utc)
+        approval = destination(settings, now)
+        rows, _ = get_all_rows(fresh=True)
+        ready = len(eligible(settings, rows, now, AFFILIATE_TAG))
+        sent = sum(1 for key, value in settings.items() if key.startswith(SENT_PREFIX) and value)
+        _menu(chat_id, "Pubblicazione testuale\n"
+              + ("Destinazione documentata: verifica tecnica a ogni invio.\n" if approval else "BLOCCATA: destinazione affiliata non documentata.\n")
+              + f"Bozze fresche idonee: {ready}\nTentativi registrati: {sent}\n"
+              "Nessun prezzo o immagine; non sono offerte verificate. Un ASIN già pubblicato non viene ripetuto.",
+              [[_button("🔙 Menu", "menu_back")]])
+        return
     if data == "adm_sources":
         show_sources(chat_id)
         return

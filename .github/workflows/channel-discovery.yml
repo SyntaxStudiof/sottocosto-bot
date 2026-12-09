@@ -9,6 +9,7 @@ on:
     paths:
       - 'channel_discovery.py'
       - 'open_catalog.py'
+      - 'text_publisher.py'
       - '.github/workflows/channel-discovery.yml'
 permissions:
   contents: read
@@ -19,7 +20,7 @@ jobs:
   discovery:
     if: github.repository == 'SyntaxStudiof/sottocosto-bot' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
@@ -42,3 +43,10 @@ jobs:
           GOOGLE_SHEET_ID: ${{ secrets.GOOGLE_SHEET_ID }}
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
         run: python open_catalog.py
+      - name: Publish reviewed text only if affiliate destination is documented
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHANNEL_ID: ${{ secrets.TELEGRAM_CHANNEL_ID }}
+          GOOGLE_SHEET_ID: ${{ secrets.GOOGLE_SHEET_ID }}
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+        run: python text_publisher.py
