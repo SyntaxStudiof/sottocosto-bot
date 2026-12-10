@@ -12,7 +12,10 @@ from admin_rules import PAUSE_KEY, paused
 from channel_discovery import authorized_context, discovery_paused, load_inbox
 from config import AFFILIATE_TAG
 from dedup_rules import identity, date_utc
-from editorial_drafts import drafts, DISCLOSURE
+from editorial_drafts import drafts, DISCLOSURE, editorial_text
+from open_catalog import facts as exact_facts
+from candidate_review import available_facts
+from security import is_asin
 from editorial_digest import api
 from publication_rules import in_window
 from sheet_client import get_settings, get_all_rows, set_states
@@ -21,6 +24,7 @@ DESTINATION = "text_publication_destination_v1"
 SENT_PREFIX = "text_publication_asin_"
 LAST = "text_publication_last_attempt"
 MIN_INTERVAL = timedelta(minutes=30)
+NEUTRAL_PAUSE = "text_neutral_paused"
 
 
 def destination(settings, now):
@@ -75,6 +79,18 @@ def eligible(settings, rows, now, tag):
         if created is None or planned is None or stamp is None or not stamp <= created <= now or planned > now:
             continue
         result.append(record)
+    existing = {r["asin"] for r in result}
+    # Amazon permits properly formatted self-created Special Links. Do not
+    # claim these are SiteStripe links. Only exact, independently sourced facts.
+    if isinstance(tag, str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", tag):
+        for asin, item in exact_facts(settings, now).items():
+            if asin not in inbox or asin in existing or asin in prior or settings.get(SENT_PREFIX+asin):
+                continue
+            if not editorial_text(item.get("title"),6,120):
+                continue
+            result.append({"asin":asin,"title":item["title"],
+                           "description":"Controlla modello e variante nella scheda prima di scegliere.",
+                           "link":"https://www.amazon.it/dp/"+asin+"?tag="+tag})
     return sorted(result, key=lambda r: (inbox[r["asin"]]["published_at"],r["asin"]),reverse=True)
 
 
@@ -82,6 +98,88 @@ def format_post(record):
     return ("SOTTOCOSTO | Segnalazione prodotto\n\n" + record["title"] + "\n\n" + record["description"]
             + "\n\nControlla il prezzo e la disponibilità nella scheda Amazon. Non verificati in tempo reale."
             + "\n\nPubblicità · Link affiliato. " + DISCLOSURE)
+
+
+def neutral_eligible(settings, rows, now):
+    if paused(settings.get(PAUSE_KEY)) or discovery_paused(settings) or paused(settings.get(NEUTRAL_PAUSE)):
+        return []
+    inbox = load_inbox(settings, now)
+    prior = historical_asins(rows)
+    facts = available_facts(settings, now)
+    records = []
+    for asin, item in inbox.items():
+        fact = facts.get(asin)
+        if asin in prior or settings.get(SENT_PREFIX+asin) or not fact or not is_asin(asin):
+            continue
+        if not editorial_text(fact.get("title"), 6, 120):
+            continue
+        # The static catalog is a preliminary identification, not an offer.
+        records.append({"asin":asin,"title":fact["title"],
+                        "link":"https://www.amazon.it/dp/"+asin,
+                        "published_at":item["published_at"]})
+    return sorted(records,key=lambda r:(r["published_at"],r["asin"]),reverse=True)
+
+
+def neutral_post(record):
+    return ("SOTTOCOSTO | Segnalazione da verificare\n\n" + record["title"]
+            + "\n\nControlla il modello, il prezzo e la disponibilità sulla scheda. "
+            "La convenienza non è stata verificata.\n\nLink diretto non affiliato.")
+
+
+def neutral_run(env, now_fn):
+    now = now_fn()
+    settings = get_settings(fresh=True)
+    if destination(settings, now) is not None:
+        return "affiliate_destination_configured"
+    if paused(settings.get(PAUSE_KEY)) or discovery_paused(settings) or paused(settings.get(NEUTRAL_PAUSE)):
+        return "neutral_paused"
+    if not in_window(now):
+        return "outside_window"
+    token, channel = env.get("TELEGRAM_BOT_TOKEN",""),env.get("TELEGRAM_CHANNEL_ID","").strip()
+    if not token or not re.fullmatch(r"(?:-100[0-9]{5,17}|@[A-Za-z][A-Za-z0-9_]{4,31})",channel):
+        return "destination_mismatch"
+    chat = api(token,"getChat",{"chat_id":channel})
+    if not isinstance(chat,dict) or chat.get("type")!="channel" or type(chat.get("id")) is not int:
+        return "destination_mismatch"
+    chat_id = str(chat["id"])
+    if channel.startswith("@"):
+        if "@"+str(chat.get("username","")).lower()!=channel.lower():
+            return "destination_mismatch"
+    elif chat_id!=channel:
+        return "destination_mismatch"
+    if env.get("GITHUB_EVENT_NAME")=="push":
+        return "neutral_destination_verified_no_send"
+    for value in (settings.get(LAST),settings.get("ultima_pubblicazione")):
+        if value:
+            stamp=date_utc(value)
+            if stamp is None or now-stamp<MIN_INTERVAL:
+                return "cooldown"
+    rows,_=get_all_rows(fresh=True)
+    records=neutral_eligible(settings,rows,now)
+    if not records:
+        return "no_fresh_identified_neutral_candidates"
+    record=records[0]
+    settings=get_settings(fresh=True)
+    rows,_=get_all_rows(fresh=True)
+    now=now_fn()
+    if not in_window(now) or destination(settings,now) is not None or record not in neutral_eligible(settings,rows,now):
+        return "changed_before_send"
+    for value in (settings.get(LAST),settings.get("ultima_pubblicazione")):
+        if value:
+            stamp=date_utc(value)
+            if stamp is None or now-stamp<MIN_INTERVAL:
+                return "cooldown"
+    key=SENT_PREFIX+record["asin"]
+    marker={"state":"reserved","at":now.isoformat(),"channel_id":chat_id,"mode":"neutral"}
+    set_states({key:json.dumps(marker),LAST:now.isoformat()},fresh=True)
+    sent=api(token,"sendMessage",{"chat_id":chat_id,"text":neutral_post(record),
+        "link_preview_options":{"is_disabled":True},
+        "reply_markup":{"inline_keyboard":[[{"text":"Verifica su Amazon","url":record["link"]}]]}})
+    if not isinstance(sent,dict) or type(sent.get("message_id")) is not int or str((sent.get("chat") or {}).get("id"))!=chat_id:
+        raise RuntimeError("Invio non confermato")
+    marker.update(state="sent",message_id=sent["message_id"])
+    set_states({key:json.dumps(marker)},fresh=True)
+    return "neutral_sent"
 
 
 def run(env, clock=None):
@@ -92,6 +190,8 @@ def run(env, clock=None):
     settings = get_settings(fresh=True)
     approval = destination(settings, now)
     if approval is None:
+        if env.get("SOTTOCOSTO_NEUTRAL_FALLBACK") == "1":
+            return neutral_run(env, now_fn)
         return "destination_not_documented"
     if paused(settings.get(PAUSE_KEY)) or discovery_paused(settings):
         return "paused"

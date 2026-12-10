@@ -215,7 +215,7 @@ def handle_start(chat_id):
               "Pubblicazioni: DISABILITATE\n"
               "Monitor: DISABILITATO (commerciale)\n"
               "Ricerca prodotti: programmata, stato in Fonti offerte.\n"
-              "Invio testuale predisposto: richiede destinazione affiliata documentata e bozza verificata.",
+              "Prezzi e foto disabilitati. Segnalazioni testuali temporanee senza affiliazione se destinazione Amazon non documentata.",
               [[_button("🔎 Prodotti individuati", "adm_discovery")],
                [_button("✍️ Nuova bozza", "menu_draft"), _button("🗓 Bozze", "draft_list_0")],
                [_button("➕ Aggiungi", "menu_aggiungi"), _button("📋 Coda", "adm_queue_0")],
@@ -426,7 +426,7 @@ def show_candidate_card(chat_id, asin):
 
 def handle_admin_callback(chat_id, data):
     if data == "adm_text_status":
-        from text_publisher import destination, eligible, SENT_PREFIX
+        from text_publisher import destination, eligible, neutral_eligible, NEUTRAL_PAUSE, SENT_PREFIX
         settings = get_settings(fresh=True)
         now = datetime.now(timezone.utc)
         approval = destination(settings, now)
@@ -434,10 +434,15 @@ def handle_admin_callback(chat_id, data):
         ready = len(eligible(settings, rows, now, AFFILIATE_TAG))
         sent = sum(1 for key, value in settings.items() if key.startswith(SENT_PREFIX) and value)
         _menu(chat_id, "Pubblicazione testuale\n"
-              + ("Destinazione documentata: verifica tecnica a ogni invio.\n" if approval else "BLOCCATA: destinazione affiliata non documentata.\n")
-              + f"Bozze fresche idonee: {ready}\nTentativi registrati: {sent}\n"
+              + ("Destinazione affiliata documentata: verifica tecnica a ogni invio.\n" if approval else "Modalità temporanea senza affiliazione: " + ("IN PAUSA\n" if paused(settings.get(NEUTRAL_PAUSE)) else "PROGRAMMATA\n"))
+              + f"Bozze affiliate fresche idonee: {ready}\nSegnalazioni neutre idonee: {len(neutral_eligible(settings, rows, now))}\nTentativi registrati: {sent}\n"
               "Nessun prezzo o immagine; non sono offerte verificate. Un ASIN già pubblicato non viene ripetuto.",
-              [[_button("🔙 Menu", "menu_back")]])
+              [[_button("Riprendi segnalazioni neutre" if paused(settings.get(NEUTRAL_PAUSE)) else "Sospendi segnalazioni neutre", "adm_neutral_on" if paused(settings.get(NEUTRAL_PAUSE)) else "adm_neutral_off")], [_button("🔙 Menu", "menu_back")]])
+        return
+    if data in ("adm_neutral_on", "adm_neutral_off"):
+        from text_publisher import NEUTRAL_PAUSE
+        set_states({NEUTRAL_PAUSE: "1" if data.endswith("_off") else "0"}, fresh=True)
+        handle_admin_callback(chat_id, "adm_text_status")
         return
     if data == "adm_sources":
         show_sources(chat_id)
