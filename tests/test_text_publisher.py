@@ -70,3 +70,42 @@ class TextPublisherTests(unittest.TestCase):
         self.assertEqual(json.loads(self.settings[p.SENT_PREFIX+ASIN])["state"],"reserved")
         self.settings.pop(p.LAST)
         self.assertEqual(self.run_fixture(),"no_eligible_reviewed_drafts")
+
+
+    def test_declared_site_uses_tag_without_approval_or_draft(self):
+        self.settings.pop(p.DESTINATION)
+        self.settings.pop(PREFIX+ASIN)
+        item=json.loads(self.settings[INBOX])
+        item[ASIN].update(label="Notebook Pro 16",category="Informatica")
+        self.settings[INBOX]=json.dumps(item)
+        env={**ENV,"AFFILIATE_TAG":p.DECLARED_TAG,"SOTTOCOSTO_DECLARED_SITE":p.DECLARED_SITE}
+        def real_channel(token,method,payload):
+            result=self.api(token,method,payload)
+            if method=="getChat":
+                result["username"]="SottoCosto_Club"
+            return result
+        self.assertEqual(self.run_fixture(env,side_effect=real_channel),"sent")
+        send=[x[1] for x in self.calls if x[0]=="sendMessage"][0]
+        self.assertIn("Nome segnalato: Notebook Pro 16",send["text"])
+        self.assertIn("Link affiliato",send["text"])
+        self.assertEqual(send["reply_markup"]["inline_keyboard"][0][0]["url"],"https://www.amazon.it/dp/"+ASIN+"?tag="+p.DECLARED_TAG)
+        self.assertEqual(json.loads(self.settings[p.SENT_PREFIX+ASIN])["mode"],"affiliate_declared")
+        self.assertNotIn(p.DESTINATION,self.settings)
+
+    def test_declared_wrong_username_or_revocation(self):
+        self.settings.pop(p.DESTINATION)
+        env={**ENV,"AFFILIATE_TAG":p.DECLARED_TAG,"SOTTOCOSTO_DECLARED_SITE":p.DECLARED_SITE}
+        self.assertEqual(self.run_fixture(env),"destination_mismatch")
+        self.settings[p.DESTINATION]='{"approved":false}'
+        self.assertEqual(self.run_fixture(env),"destination_not_documented")
+        self.assertFalse(any(m=="sendMessage" for m,_ in self.calls))
+
+    def test_declared_push_verifies_even_outside_hours(self):
+        self.settings.pop(p.DESTINATION)
+        env={**ENV,"AFFILIATE_TAG":p.DECLARED_TAG,"SOTTOCOSTO_DECLARED_SITE":p.DECLARED_SITE,"GITHUB_EVENT_NAME":"push"}
+        def real_channel(token,method,payload):
+            result=self.api(token,method,payload)
+            result["username"]="SottoCosto_Club"
+            return result
+        self.assertEqual(self.run_fixture(env,side_effect=real_channel,clock=lambda:NOW.replace(hour=2)),"declared_destination_verified_no_send")
+        self.assertEqual([m for m,_ in self.calls],["getChat"])

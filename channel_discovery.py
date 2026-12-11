@@ -10,6 +10,8 @@ from contextlib import contextmanager
 from urllib.parse import urlsplit
 
 from dedup_rules import identity, date_utc
+from offer_metadata import local_title, classify
+from editorial_drafts import editorial_text
 from security import is_product_url, resolve_product_link
 from sheet_client import get_settings, get_all_rows, set_states
 
@@ -103,6 +105,22 @@ def expected_id(settings, channel, now):
     return int(raw)
 
 
+def factual_label(message, asins):
+    """Short unambiguous product designation, not another channel's sales copy."""
+    if len(asins) != 1:
+        return None
+    label = local_title(message.text or "")
+    if not editorial_text(label, 6, 80):
+        return None
+    # Restrict to a simple product designation, not sentences or advertising.
+    if not re.fullmatch(r"[\w \-+.,/()'’&]+", label, re.UNICODE):
+        return None
+    category = classify(label)
+    if category == "Altro" or re.search(r"\b(?:miglior[ei]|perfett[oa]|fantastic[oa]|incredibil[ei]|garantit[oa]|originale|omaggio|regalo|imperdibil[ei]|miracol\w*|cura|terapia|farmac\w*|arma|pistola|coltello|tabacco|sigarett\w*|alcol\w*|scommess\w*)\b", label, re.I):
+        return None
+    return {"label": label, "category": category}
+
+
 def load_inbox(settings, now):
     raw = settings.get(INBOX, "")
     data = json.loads(raw) if raw else {}
@@ -121,6 +139,9 @@ def load_inbox(settings, now):
             continue
         if now - FRESHNESS <= stamp <= now and selected(settings, item["source"], now) and expected_id(settings, item["source"], now) is not None:
             result[asin] = {"source": item["source"], "observed_at": observed.isoformat(), "published_at": stamp.isoformat()}
+            # Revalidate stored factual designation; never load arbitrary message text.
+            if editorial_text(item.get("label"), 6, 80) and item.get("category") == classify(item["label"]) and item["category"] != "Altro":
+                result[asin].update(label=item["label"], category=item["category"])
     return result
 
 
@@ -269,7 +290,9 @@ def run(env, now=None):
                     if message.id <= last:
                         continue
                     channel_stats["fresh"] += 1
-                    for asin in extract_asins(message, remaining_short):
+                    asins = extract_asins(message, remaining_short)
+                    label = factual_label(message, asins)
+                    for asin in asins:
                         if asin in excluded or asin in seen or asin in inbox or asin in updates:
                             counts["duplicates"] += 1
                             channel_stats["duplicates"] += 1
@@ -280,6 +303,8 @@ def run(env, now=None):
                             continue
                         updates[asin] = {"source": channel, "observed_at": now.isoformat(),
                                          "published_at": stamp.astimezone(timezone.utc).isoformat()}
+                        if label:
+                            updates[asin].update(label)
                 # Revalidate scope and revocation before persistence.
                 latest = get_settings(fresh=True)
                 check_time = datetime.now(timezone.utc)

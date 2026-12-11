@@ -25,6 +25,21 @@ SENT_PREFIX = "text_publication_asin_"
 LAST = "text_publication_last_attempt"
 MIN_INTERVAL = timedelta(minutes=30)
 NEUTRAL_PAUSE = "text_neutral_paused"
+AFFILIATE_PAUSE = "text_affiliate_paused"
+DECLARED_SITE = "https://t.me/SottoCosto_Club"
+DECLARED_USERNAME = "sottocosto_club"
+DECLARED_TAG = "sottocostoclu-21"
+CATEGORY_GUIDANCE = {
+    "Smartphone e tablet": "Confronta memoria, compatibilità, garanzia e aggiornamenti.",
+    "Informatica": "Controlla compatibilità, porte e dotazione in base al tuo utilizzo.",
+    "Gaming": "Verifica piattaforma, edizione e compatibilità prima di scegliere.",
+    "Audio e TV": "Valuta connessioni, dimensioni e compatibilità con i tuoi dispositivi.",
+    "Casa ed elettrodomestici": "Controlla misure, consumi e accessori inclusi.",
+    "Moda": "Confronta taglie, materiali e condizioni di reso.",
+    "Bellezza e cura": "Controlla ingredienti, formato e istruzioni del produttore.",
+    "Sport e tempo libero": "Valuta misure, materiali e caratteristiche adatte al tuo utilizzo.",
+    "Giochi e infanzia": "Controlla età consigliata, dotazione e indicazioni di sicurezza.",
+}
 
 
 def destination(settings, now):
@@ -51,6 +66,14 @@ def destination(settings, now):
         return None
 
 
+def declared_destination(env, settings):
+    """User's screenshot records declaration, not Amazon approval."""
+    # Do not ignore a documented decision, malformed record, or revocation.
+    return (env.get("SOTTOCOSTO_DECLARED_SITE") == DECLARED_SITE
+            and not settings.get(DESTINATION)
+            and not paused(settings.get(AFFILIATE_PAUSE)))
+
+
 def historical_asins(rows):
     result = set()
     for row in rows:
@@ -64,7 +87,7 @@ def historical_asins(rows):
 
 
 def eligible(settings, rows, now, tag):
-    if paused(settings.get(PAUSE_KEY)) or discovery_paused(settings):
+    if paused(settings.get(PAUSE_KEY)) or discovery_paused(settings) or paused(settings.get(AFFILIATE_PAUSE)):
         return []
     inbox = load_inbox(settings, now)
     prior = historical_asins(rows)
@@ -90,6 +113,18 @@ def eligible(settings, rows, now, tag):
                 continue
             result.append({"asin":asin,"title":item["title"],
                            "description":"Controlla modello e variante nella scheda prima di scegliere.",
+                           "link":"https://www.amazon.it/dp/"+asin+"?tag="+tag})
+    existing = {r["asin"] for r in result}
+    if isinstance(tag, str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", tag):
+        for asin, item in inbox.items():
+            if asin in existing or asin in prior or settings.get(SENT_PREFIX+asin):
+                continue
+            category = item.get("category")
+            label = item.get("label")
+            if category not in CATEGORY_GUIDANCE or not editorial_text(label, 6, 80):
+                continue
+            result.append({"asin":asin,"title":"Nome segnalato: "+label,
+                           "description":CATEGORY_GUIDANCE[category]+" Verifica il modello nella scheda Amazon.",
                            "link":"https://www.amazon.it/dp/"+asin+"?tag="+tag})
     return sorted(result, key=lambda r: (inbox[r["asin"]]["published_at"],r["asin"]),reverse=True)
 
@@ -189,27 +224,38 @@ def run(env, clock=None):
     now = now_fn()
     settings = get_settings(fresh=True)
     approval = destination(settings, now)
-    if approval is None:
-        if env.get("SOTTOCOSTO_NEUTRAL_FALLBACK") == "1":
+    declared = approval is None and declared_destination(env, settings)
+    if approval is None and not declared:
+        if env.get("SOTTOCOSTO_NEUTRAL_FALLBACK") == "1" and not env.get("SOTTOCOSTO_DECLARED_SITE"):
             return neutral_run(env, now_fn)
         return "destination_not_documented"
-    if paused(settings.get(PAUSE_KEY)) or discovery_paused(settings):
+    if paused(settings.get(PAUSE_KEY)) or discovery_paused(settings) or paused(settings.get(AFFILIATE_PAUSE)):
         return "paused"
-    if not in_window(now):
-        return "outside_window"
-    # On deployment, verify configuration only; never send on a push.
+    # Verify destination even outside publication hours on a deployment.
     token = env.get("TELEGRAM_BOT_TOKEN", "")
-    channel = env.get("TELEGRAM_CHANNEL_ID", "")
+    channel = env.get("TELEGRAM_CHANNEL_ID", "").strip()
     tag = env.get("AFFILIATE_TAG", AFFILIATE_TAG)
-    if not token or channel.lower() not in {approval["channel_id"], "@" + approval["username"].lower()}:
+    if not token or not re.fullmatch(r"(?:-100[0-9]{5,17}|@[A-Za-z][A-Za-z0-9_]{4,31})",channel):
+        return "destination_mismatch"
+    if declared:
+        if tag != DECLARED_TAG or (channel.startswith("@") and channel.lower() != "@"+DECLARED_USERNAME):
+            return "destination_mismatch"
+    elif channel.lower() not in {approval["channel_id"], "@" + approval["username"].lower()}:
         return "destination_mismatch"
     chat = api(token, "getChat", {"chat_id": channel})
-    if (not isinstance(chat, dict) or chat.get("type") != "channel"
-            or str(chat.get("id")) != approval["channel_id"]
-            or str(chat.get("username", "")).lower() != approval["username"].lower()):
+    if not isinstance(chat, dict) or chat.get("type") != "channel" or type(chat.get("id")) is not int:
+        return "destination_mismatch"
+    chat_id = str(chat["id"])
+    username = str(chat.get("username", "")).lower()
+    if declared:
+        if username != DECLARED_USERNAME or (not channel.startswith("@") and chat_id != channel):
+            return "destination_mismatch"
+    elif chat_id != approval["channel_id"] or username != approval["username"].lower():
         return "destination_mismatch"
     if env.get("GITHUB_EVENT_NAME") == "push":
-        return "destination_verified_no_send"
+        return "declared_destination_verified_no_send" if declared else "destination_verified_no_send"
+    if not in_window(now):
+        return "outside_window"
     for value in (settings.get(LAST),settings.get("ultima_pubblicazione")):
         if value:
             stamp = date_utc(value)
@@ -224,7 +270,7 @@ def run(env, clock=None):
     settings = get_settings(fresh=True)
     rows, _ = get_all_rows(fresh=True)
     now = now_fn()
-    if not in_window(now) or destination(settings,now) != approval or record not in eligible(settings,rows,now,tag):
+    if not in_window(now) or destination(settings,now) != approval or (declared and not declared_destination(env,settings)) or record not in eligible(settings,rows,now,tag):
         return "changed_before_send"
     for value in (settings.get(LAST),settings.get("ultima_pubblicazione")):
         if value:
@@ -232,18 +278,19 @@ def run(env, clock=None):
             if stamp is None or now-stamp < MIN_INTERVAL:
                 return "cooldown"
     key = SENT_PREFIX + record["asin"]
-    marker = {"state":"reserved", "at":now.isoformat(), "channel_id":approval["channel_id"]}
+    marker = {"state":"reserved", "at":now.isoformat(), "channel_id":chat_id,
+              "mode":"affiliate_declared" if declared else "affiliate_approved"}
     # The discovery workflow serializes runs. Any ambiguous attempt is permanent
     # until reconciled by a human; do not retry blindly.
     set_states({key:json.dumps(marker),LAST:now.isoformat()},fresh=True)
     sent = api(token,"sendMessage",{
-        "chat_id":approval["channel_id"],
+        "chat_id":chat_id,
         "text":format_post(record),
         "link_preview_options":{"is_disabled":True},
         "reply_markup":{"inline_keyboard":[[{"text":"Verifica il prezzo su Amazon","url":record["link"]}]]},
     })
     if (not isinstance(sent,dict) or type(sent.get("message_id")) is not int
-            or str((sent.get("chat") or {}).get("id")) != approval["channel_id"]):
+            or str((sent.get("chat") or {}).get("id")) != chat_id):
         raise RuntimeError("Invio non confermato")
     marker.update(state="sent",message_id=sent["message_id"])
     set_states({key:json.dumps(marker)},fresh=True)

@@ -157,3 +157,10 @@ class DiscoveryTests(unittest.TestCase):
         with patch.object(d, "get_settings") as read:
             self.assertEqual(d.run({**ENV, "GITHUB_REF": "refs/heads/test"}, NOW)["state"], "disabled")
             read.assert_not_called()
+
+
+    def test_short_factual_label_single_product(self):
+        message=SimpleNamespace(text="Notebook Pro 16\nPrezzo in offerta: 75 €\nhttps://www.amazon.it/dp/"+ASIN)
+        self.assertEqual(d.factual_label(message,{ASIN}),{"label":"Notebook Pro 16","category":"Informatica"})
+        self.assertIsNone(d.factual_label(message,{ASIN,"B000000001"}))
+        self.assertIsNone(d.factual_label(SimpleNamespace(text="Notebook fantastico\nhttps://www.amazon.it/dp/"+ASIN),{ASIN}))
