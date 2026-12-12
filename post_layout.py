@@ -83,4 +83,11 @@ def send_payload(record, chat_id):
     text = format_post(record)
     if record.get("image_url"):
         return "sendPhoto",{**common,"photo":record["image_url"],"caption":text}
+    # Telegram may generate a native preview from the retailer's own public
+    # page. Use a neutral URL for the preview; only the CTA carries our tag.
+    # No scraping or uploading a third party's photo, and no guarantee of media.
+    if not record.get("price"):
+        return "sendMessage",{**common,"text":text,"link_preview_options":{
+            "is_disabled":False,"url":"https://www.amazon.it/dp/"+record["asin"],
+            "prefer_large_media":True,"show_above_text":True}}
     return "sendMessage",{**common,"text":text,"link_preview_options":{"is_disabled":True}}

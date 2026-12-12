@@ -37,3 +37,10 @@ class LayoutTests(unittest.TestCase):
     def test_no_fake_discount(self):
         self.assertNotIn("-25%",format_post({**ROW,"price":"75","reference":"100"}))
         self.assertEqual(send_payload(ROW,"-100123456789")[0],"sendMessage")
+
+    def test_native_preview_is_untagged_and_cta_affiliate(self):
+        method,payload=send_payload(ROW,"-100123456789")
+        self.assertEqual(method,"sendMessage")
+        self.assertEqual(payload["link_preview_options"]["url"],"https://www.amazon.it/dp/"+ASIN)
+        self.assertTrue(payload["link_preview_options"]["show_above_text"])
+        self.assertEqual(payload["reply_markup"]["inline_keyboard"][0][0]["url"],ROW["link"])

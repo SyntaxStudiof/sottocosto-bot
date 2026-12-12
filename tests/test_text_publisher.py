@@ -42,7 +42,7 @@ class TextPublisherTests(unittest.TestCase):
     def test_push_no_public_send(self):
         self.assertEqual(self.run_fixture({**ENV,"GITHUB_EVENT_NAME":"push"}),"destination_verified_no_send")
         self.assertEqual([c[0] for c in self.calls],["getChat"])
-    def test_text_post_once_with_original_link_and_no_preview(self):
+    def test_text_post_once_with_original_link_and_native_preview(self):
         self.assertEqual(self.run_fixture(),"sent")
         self.assertEqual(self.run_fixture(),"cooldown")
         sends=[data for method,data in self.calls if method=="sendMessage"]
@@ -50,7 +50,9 @@ class TextPublisherTests(unittest.TestCase):
         self.assertEqual(sends[0]["chat_id"],CHANNEL)
         self.assertNotIn("€",sends[0]["text"])
         self.assertIn("Link affiliato",sends[0]["text"])
-        self.assertTrue(sends[0]["link_preview_options"]["is_disabled"])
+        self.assertFalse(sends[0]["link_preview_options"]["is_disabled"])
+        self.assertEqual(sends[0]["link_preview_options"]["url"],"https://www.amazon.it/dp/"+ASIN)
+        self.assertTrue(sends[0]["link_preview_options"]["prefer_large_media"])
         self.assertEqual(sends[0]["reply_markup"]["inline_keyboard"][0][0]["url"],self.record["link"])
         self.assertEqual(json.loads(self.settings[p.SENT_PREFIX+ASIN])["state"],"sent")
     def test_stale_or_historical_duplicate(self):
