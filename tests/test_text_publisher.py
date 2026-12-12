@@ -86,7 +86,9 @@ class TextPublisherTests(unittest.TestCase):
             return result
         self.assertEqual(self.run_fixture(env,side_effect=real_channel),"sent")
         send=[x[1] for x in self.calls if x[0]=="sendMessage"][0]
-        self.assertIn("Nome segnalato: Notebook Pro 16",send["text"])
+        self.assertIn("<b>Notebook Pro 16</b>",send["text"])
+        self.assertNotIn("Nome segnalato:",send["text"])
+        self.assertNotIn("Controlla compatibilità",send["text"])
         self.assertIn("Link affiliato",send["text"])
         self.assertEqual(send["reply_markup"]["inline_keyboard"][0][0]["url"],"https://www.amazon.it/dp/"+ASIN+"?tag="+p.DECLARED_TAG)
         self.assertEqual(json.loads(self.settings[p.SENT_PREFIX+ASIN])["mode"],"affiliate_declared")

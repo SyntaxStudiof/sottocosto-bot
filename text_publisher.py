@@ -17,6 +17,7 @@ from open_catalog import facts as exact_facts
 from candidate_review import available_facts
 from security import is_asin
 from editorial_digest import api
+from post_layout import commercial_data, format_post, send_payload
 from publication_rules import in_window, ITALY
 from sheet_client import get_settings, get_all_rows, set_states
 
@@ -129,13 +130,12 @@ def eligible(settings, rows, now, tag):
             result.append({"asin":asin,"title":"Nome segnalato: "+label,
                            "description":CATEGORY_GUIDANCE[category]+" Verifica il modello nella scheda Amazon.",
                            "link":"https://www.amazon.it/dp/"+asin+"?tag="+tag})
-    return sorted(result, key=lambda r: (inbox[r["asin"]]["published_at"],r["asin"]),reverse=True)
-
-
-def format_post(record):
-    return ("SOTTOCOSTO | Segnalazione prodotto\n\n" + record["title"] + "\n\n" + record["description"]
-            + "\n\nControlla il prezzo e la disponibilità nella scheda Amazon. Non verificati in tempo reale."
-            + "\n\nPubblicità · Link affiliato. " + DISCLOSURE)
+    for record in result:
+        record.update(commercial_data(settings,record["asin"],now))
+    # Prefer complete, documented offers; fallback remains compact.
+    return sorted(result,key=lambda r:(bool(r.get("price") and r.get("image_url")),
+                  bool(r.get("price")),bool(r.get("image_url")),
+                  inbox[r["asin"]]["published_at"],r["asin"]),reverse=True)
 
 
 def neutral_eligible(settings, rows, now):
@@ -292,19 +292,17 @@ def run(env, clock=None):
                 return "cooldown"
     key = SENT_PREFIX + record["asin"]
     marker = {"state":"reserved", "at":now.isoformat(), "channel_id":chat_id,
-              "mode":"affiliate_declared" if declared else "affiliate_approved"}
+              "mode":"affiliate_declared" if declared else "affiliate_approved",
+              "layout":"photo" if record.get("image_url") else "compact",
+              "has_price":bool(record.get("price"))}
     # The discovery workflow serializes runs. Any ambiguous attempt is permanent
     # until reconciled by a human; do not retry blindly.
     states={key:json.dumps(marker),LAST:now.isoformat()}
     if release_check:
         states[RELEASE_CHECK]=now.isoformat()
     set_states(states,fresh=True)
-    sent = api(token,"sendMessage",{
-        "chat_id":chat_id,
-        "text":format_post(record),
-        "link_preview_options":{"is_disabled":True},
-        "reply_markup":{"inline_keyboard":[[{"text":"Verifica il prezzo su Amazon","url":record["link"]}]]},
-    })
+    method, payload = send_payload(record,chat_id)
+    sent = api(token,method,payload)
     if (not isinstance(sent,dict) or type(sent.get("message_id")) is not int
             or str((sent.get("chat") or {}).get("id")) != chat_id):
         raise RuntimeError("Invio non confermato")

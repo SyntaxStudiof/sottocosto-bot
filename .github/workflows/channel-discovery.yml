@@ -11,6 +11,7 @@ on:
       - 'channel_discovery.py'
       - 'open_catalog.py'
       - 'text_publisher.py'
+      - 'post_layout.py'
       - '.github/workflows/channel-discovery.yml'
 permissions:
   contents: read

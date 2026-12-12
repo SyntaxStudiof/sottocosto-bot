@@ -53,7 +53,7 @@ def candidate_summary(settings, now, tag):
 
 
 def api(token, method, payload):
-    if method not in ("getChat", "sendMessage"):
+    if method not in ("getChat", "sendMessage", "sendPhoto"):
         raise ValueError("Metodo non consentito")
     response = requests.post(f"https://api.telegram.org/bot{token}/{method}",
                              json=payload, timeout=15, allow_redirects=False)
