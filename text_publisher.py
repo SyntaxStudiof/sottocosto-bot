@@ -17,7 +17,7 @@ from open_catalog import facts as exact_facts
 from candidate_review import available_facts
 from security import is_asin
 from editorial_digest import api
-from publication_rules import in_window
+from publication_rules import in_window, ITALY
 from sheet_client import get_settings, get_all_rows, set_states
 
 DESTINATION = "text_publication_destination_v1"
@@ -26,6 +26,8 @@ LAST = "text_publication_last_attempt"
 MIN_INTERVAL = timedelta(minutes=30)
 NEUTRAL_PAUSE = "text_neutral_paused"
 AFFILIATE_PAUSE = "text_affiliate_paused"
+RELEASE_CHECK = "text_recovery_20261212_attempt"
+RELEASE_VALUE = "recovery-20261212"
 DECLARED_SITE = "https://t.me/SottoCosto_Club"
 DECLARED_USERNAME = "sottocosto_club"
 DECLARED_TAG = "sottocostoclu-21"
@@ -39,6 +41,7 @@ CATEGORY_GUIDANCE = {
     "Bellezza e cura": "Controlla ingredienti, formato e istruzioni del produttore.",
     "Sport e tempo libero": "Valuta misure, materiali e caratteristiche adatte al tuo utilizzo.",
     "Giochi e infanzia": "Controlla età consigliata, dotazione e indicazioni di sicurezza.",
+    "Altro": "Controlla formato, caratteristiche e variante prima di scegliere.",
 }
 
 
@@ -252,9 +255,19 @@ def run(env, clock=None):
             return "destination_mismatch"
     elif chat_id != approval["channel_id"] or username != approval["username"].lower():
         return "destination_mismatch"
-    if env.get("GITHUB_EVENT_NAME") == "push":
+    # Explicit, one-off recovery check requested by the owner. Regular pushes
+    # never publish; the normal schedule still follows 08:00–22:00.
+    release_check = (declared and env.get("GITHUB_EVENT_NAME")=="push"
+                     and env.get("SOTTOCOSTO_RELEASE_CHECK")==RELEASE_VALUE)
+    if env.get("GITHUB_EVENT_NAME") == "push" and not release_check:
         return "declared_destination_verified_no_send" if declared else "destination_verified_no_send"
-    if not in_window(now):
+    if release_check and settings.get(RELEASE_CHECK):
+        return "release_already_attempted"
+    def allowed_time(stamp):
+        local = stamp.astimezone(ITALY)
+        return in_window(stamp) or (release_check and local.date().isoformat()=="2026-12-12"
+                                   and local.hour==7 and local.minute>=45)
+    if not allowed_time(now):
         return "outside_window"
     for value in (settings.get(LAST),settings.get("ultima_pubblicazione")):
         if value:
@@ -270,7 +283,7 @@ def run(env, clock=None):
     settings = get_settings(fresh=True)
     rows, _ = get_all_rows(fresh=True)
     now = now_fn()
-    if not in_window(now) or destination(settings,now) != approval or (declared and not declared_destination(env,settings)) or record not in eligible(settings,rows,now,tag):
+    if not allowed_time(now) or (release_check and settings.get(RELEASE_CHECK)) or destination(settings,now) != approval or (declared and not declared_destination(env,settings)) or record not in eligible(settings,rows,now,tag):
         return "changed_before_send"
     for value in (settings.get(LAST),settings.get("ultima_pubblicazione")):
         if value:
@@ -282,7 +295,10 @@ def run(env, clock=None):
               "mode":"affiliate_declared" if declared else "affiliate_approved"}
     # The discovery workflow serializes runs. Any ambiguous attempt is permanent
     # until reconciled by a human; do not retry blindly.
-    set_states({key:json.dumps(marker),LAST:now.isoformat()},fresh=True)
+    states={key:json.dumps(marker),LAST:now.isoformat()}
+    if release_check:
+        states[RELEASE_CHECK]=now.isoformat()
+    set_states(states,fresh=True)
     sent = api(token,"sendMessage",{
         "chat_id":chat_id,
         "text":format_post(record),

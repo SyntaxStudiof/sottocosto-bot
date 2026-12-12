@@ -1,7 +1,8 @@
 name: Ricerca prodotti da fonti autorizzate
 on:
   schedule:
-    - cron: '9,39 * * * *'
+    # Cover Italian publication hours in winter and summer with fewer idle runs.
+    - cron: '9,39 5-21 * * *'
   workflow_dispatch:
   push:
     branches:
@@ -48,6 +49,7 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHANNEL_ID: ${{ secrets.TELEGRAM_CHANNEL_ID }}
           SOTTOCOSTO_DECLARED_SITE: 'https://t.me/SottoCosto_Club'
+          SOTTOCOSTO_RELEASE_CHECK: ${{ github.event_name == 'push' && github.event.head_commit.message == 'Repair product recognition and run recovery check 20261212' && 'recovery-20261212' || '' }}
           GOOGLE_SHEET_ID: ${{ secrets.GOOGLE_SHEET_ID }}
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
         run: python text_publisher.py

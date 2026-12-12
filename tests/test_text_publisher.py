@@ -109,3 +109,20 @@ class TextPublisherTests(unittest.TestCase):
             return result
         self.assertEqual(self.run_fixture(env,side_effect=real_channel,clock=lambda:NOW.replace(hour=2)),"declared_destination_verified_no_send")
         self.assertEqual([m for m,_ in self.calls],["getChat"])
+
+
+    def test_one_time_recovery_push_and_generic_category(self):
+        self.settings.pop(p.DESTINATION)
+        self.settings.pop(PREFIX+ASIN)
+        item=json.loads(self.settings[INBOX])
+        item[ASIN].update(label="Brand Y Batterie Alcaline",category="Altro")
+        self.settings[INBOX]=json.dumps(item)
+        env={**ENV,"AFFILIATE_TAG":p.DECLARED_TAG,"SOTTOCOSTO_DECLARED_SITE":p.DECLARED_SITE,"GITHUB_EVENT_NAME":"push","SOTTOCOSTO_RELEASE_CHECK":p.RELEASE_VALUE}
+        def real_channel(token,method,payload):
+            result=self.api(token,method,payload)
+            if method=="getChat":
+                result["username"]="SottoCosto_Club"
+            return result
+        self.assertEqual(self.run_fixture(env,side_effect=real_channel),"sent")
+        self.assertEqual(self.run_fixture(env,side_effect=real_channel),"release_already_attempted")
+        self.assertEqual(len([m for m,_ in self.calls if m=="sendMessage"]),1)

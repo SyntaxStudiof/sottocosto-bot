@@ -164,3 +164,16 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(d.factual_label(message,{ASIN}),{"label":"Notebook Pro 16","category":"Informatica"})
         self.assertIsNone(d.factual_label(message,{ASIN,"B000000001"}))
         self.assertIsNone(d.factual_label(SimpleNamespace(text="Notebook fantastico\nhttps://www.amazon.it/dp/"+ASIN),{ASIN}))
+
+
+    def test_realistic_multiline_format_and_general_categories(self):
+        message=SimpleNamespace(text="‼️ Minimo Storico\nBrand X Cuffie Wireless Over Ear, controlli tattili e custodia inclusa\n💰 Passa da 159,00€ a 99,99€\n⭐ 297 Recensioni: 4.6 / 5.0\nVenduto e spedito da Amazon\nhttps://www.amazon.it/dp/"+ASIN)
+        self.assertEqual(d.factual_label(message,{ASIN}),{"label":"Brand X Cuffie Wireless Over Ear","category":"Audio e TV"})
+        message=SimpleNamespace(text="Brand Y Batterie Alcaline Plus (Confezione da 36), 1.5V LR06\n💰 Passa da 32,69€ a 26,99€\nhttps://www.amazon.it/dp/"+ASIN)
+        self.assertEqual(d.factual_label(message,{ASIN}),{"label":"Brand Y Batterie Alcaline Plus (Confezione da 36)","category":"Altro"})
+
+    def test_ambiguous_title_or_multiple_product_links_not_published(self):
+        message=SimpleNamespace(text="Notebook Pro 16\nCustodia rigida\nPrezzo 75 €\nhttps://www.amazon.it/dp/"+ASIN)
+        self.assertIsNone(d.factual_label(message,{ASIN}))
+        message=SimpleNamespace(text="Notebook Pro 16\nPrezzo 75 €\nhttps://www.amazon.it/dp/"+ASIN+"\nhttps://amzn.to/second")
+        self.assertIsNone(d.factual_label(message,{ASIN}))

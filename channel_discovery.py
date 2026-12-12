@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from urllib.parse import urlsplit
 
 from dedup_rules import identity, date_utc
-from offer_metadata import local_title, classify
+from offer_metadata import title_candidates, classify
 from editorial_drafts import editorial_text
 from security import is_product_url, resolve_product_link
 from sheet_client import get_settings, get_all_rows, set_states
@@ -105,20 +105,64 @@ def expected_id(settings, channel, now):
     return int(raw)
 
 
+_PRICE_BOUNDARY = re.compile(r"(?:[€$]|\b(?:eur|euro|prezzo|risparmi[oa]?|passa\s+da|coupon|sconto|codice\s+promo|recensioni|venduto|spedito|spedizione)\b)", re.I)
+_HEADER = re.compile(r"\b(?:minim[oi]\s+storic[oi]|error[ei]\s+di\s+prezzo|flash\s+sale|black\s+friday|offert[ae]|deal|occasion[ei]|imperdibil[ei]|promozion[ei]|ultim[ei]\s+pezz[oi]|attiva\s+il|super\s+sconto)\b", re.I)
+_UNSAFE_LABEL = re.compile(r"\b(?:miglior[ei]|perfett[oa]|fantastic[oa]|incredibil[ei]|garantit[oa]|omaggio|regalo|imperdibil[ei]|miracol\w*|terapia|farmac\w*|arma|armi|pistola|coltello|tabacco|sigarett\w*|alcol\w*|scommess\w*|ignora|istruzioni|assistant|system|output|password|telegram|whatsapp)\b", re.I)
+
+
+def valid_label(label):
+    return (editorial_text(label, 6, 80)
+            and bool(re.fullmatch(r"[\w \-+.,/()'’&]+", label, re.UNICODE))
+            and not _HEADER.search(label) and not _UNSAFE_LABEL.search(label)
+            and not _PRICE_BOUNDARY.search(label))
+
+
 def factual_label(message, asins):
-    """Short unambiguous product designation, not another channel's sales copy."""
+    """Short product name from a single identifiable public product signal.
+    Do not copy the post's prices, sales copy, photos or review statistics.
+    Multiple product links or ambiguous title lines are rejected.
+    """
     if len(asins) != 1:
         return None
-    label = local_title(message.text or "")
-    if not editorial_text(label, 6, 80):
+    raw = (message.text or "")[:12000]
+    # Avoid assigning a title to an unresolved second product.
+    links = {u.rstrip(".,);]") for u in URL_RE.findall(raw)}
+    links.update(e.url for e in (getattr(message, "entities", None) or [])
+                 if isinstance(getattr(e, "url", None), str) and is_product_url(e.url))
+    direct = {identity(None,u) for u in links if identity(None,u)}
+    short = {u for u in links if not identity(None,u)}
+    if len(direct)>1 or len(short)>1 or (direct and short):
         return None
-    # Restrict to a simple product designation, not sentences or advertising.
-    if not re.fullmatch(r"[\w \-+.,/()'’&]+", label, re.UNICODE):
+    candidates = []
+    for line in raw.splitlines()[:30]:
+        # Source messages normally put a product name before price and review
+        # lines; headers alone are not product names.
+        if _HEADER.search(line):
+            continue
+        if _PRICE_BOUNDARY.search(line) or URL_RE.search(line):
+            if candidates:
+                break
+            continue
+        cleaned = title_candidates(line)
+        if not cleaned:
+            # title_candidates rejects very long listings. Recover just a short
+            # designation from the start, not the full marketing description.
+            cleaned = title_candidates(line[:160])
+        if len(cleaned)!=1:
+            continue
+        label = cleaned[0]
+        if _UNSAFE_LABEL.search(label):
+            continue
+        # Keep the initial name/model segment rather than enumerated claims.
+        label = re.split(r"[,|;–—]", label, maxsplit=1)[0].strip(" -.,")
+        if len(label)>80:
+            label = label[:81].rsplit(" ",1)[0].strip(" -.,")
+        if valid_label(label) and label not in candidates:
+            candidates.append(label)
+    if len(candidates)!=1:
         return None
-    category = classify(label)
-    if category == "Altro" or re.search(r"\b(?:miglior[ei]|perfett[oa]|fantastic[oa]|incredibil[ei]|garantit[oa]|originale|omaggio|regalo|imperdibil[ei]|miracol\w*|cura|terapia|farmac\w*|arma|pistola|coltello|tabacco|sigarett\w*|alcol\w*|scommess\w*)\b", label, re.I):
-        return None
-    return {"label": label, "category": category}
+    label=candidates[0]
+    return {"label":label,"category":classify(label)}
 
 
 def load_inbox(settings, now):
@@ -140,7 +184,7 @@ def load_inbox(settings, now):
         if now - FRESHNESS <= stamp <= now and selected(settings, item["source"], now) and expected_id(settings, item["source"], now) is not None:
             result[asin] = {"source": item["source"], "observed_at": observed.isoformat(), "published_at": stamp.isoformat()}
             # Revalidate stored factual designation; never load arbitrary message text.
-            if editorial_text(item.get("label"), 6, 80) and item.get("category") == classify(item["label"]) and item["category"] != "Altro":
+            if valid_label(item.get("label")) and item.get("category") == classify(item["label"]):
                 result[asin].update(label=item["label"], category=item["category"])
     return result
 
@@ -242,7 +286,7 @@ def run(env, now=None):
             seen.setdefault(asin, stamp.isoformat())
     if len(seen) > MAX_SEEN:
         raise ValueError("Registro duplicati pieno: nessuna nuova acquisizione")
-    counts = {"state": "ok", "sources": 0, "messages": 0, "new": 0, "errors": 0, "stale": 0, "duplicates": 0, "capacity_skips": 0}
+    counts = {"state": "ok", "sources": 0, "messages": 0, "new": 0, "errors": 0, "stale": 0, "duplicates": 0, "capacity_skips": 0, "labeled": 0}
     with open_client(env) as client:
         for channel in allowed:
             channel_stats = {"channel": channel, "state": "pending", "messages": 0, "fresh": 0, "new": 0, "duplicates": 0, "latest_age_min": None}
@@ -327,6 +371,7 @@ def run(env, now=None):
                             cursor_key: str(high)}, fresh=True)
                 counts["sources"] += 1
                 counts["new"] += len(updates)
+                counts["labeled"] += sum(bool(item.get("label")) for item in updates.values())
                 channel_stats["state"] = "ok"
                 channel_stats["new"] = len(updates)
             except Exception as exc:
