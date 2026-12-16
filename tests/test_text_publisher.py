@@ -24,7 +24,7 @@ class TextPublisherTests(unittest.TestCase):
         source=CHANNELS[0]
         self.settings={p.DESTINATION:json.dumps(APPROVAL),
                        PREFIX+ASIN:json.dumps(self.record),
-                       INBOX:json.dumps({ASIN:{"source":source,"published_at":(NOW-timedelta(minutes=5)).isoformat(),"observed_at":(NOW-timedelta(minutes=4)).isoformat()}}),
+                       INBOX:json.dumps({ASIN:{"source":source,"published_at":(NOW-timedelta(minutes=5)).isoformat(),"observed_at":(NOW-timedelta(minutes=4)).isoformat(),"price":"75,00","reference":"100,00","discount":25}}),
                        PIN_PREFIX+source.lower():"123"}
         self.calls=[]
     def api(self,token,method,payload):
@@ -48,7 +48,9 @@ class TextPublisherTests(unittest.TestCase):
         sends=[data for method,data in self.calls if method=="sendMessage"]
         self.assertEqual(len(sends),1)
         self.assertEqual(sends[0]["chat_id"],CHANNEL)
-        self.assertNotIn("€",sends[0]["text"])
+        self.assertIn("<b>75,00 €</b>",sends[0]["text"])
+        self.assertIn("<s>100,00 €</s>",sends[0]["text"])
+        self.assertIn("-25%",sends[0]["text"])
         self.assertIn("Link affiliato",sends[0]["text"])
         self.assertFalse(sends[0]["link_preview_options"]["is_disabled"])
         self.assertEqual(sends[0]["link_preview_options"]["url"],"https://www.amazon.it/dp/"+ASIN)
