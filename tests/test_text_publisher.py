@@ -59,7 +59,8 @@ class TextPublisherTests(unittest.TestCase):
         self.assertEqual(json.loads(self.settings[p.SENT_PREFIX+ASIN])["state"],"sent")
     def test_stale_or_historical_duplicate(self):
         self.assertEqual(self.run_fixture(rows=[{"ASIN":ASIN,"stato":"SCADUTO","pubblicato_il":"2025-01-01"}]),"no_eligible_reviewed_drafts")
-        self.assertEqual(self.run_fixture(clock=lambda:NOW+timedelta(minutes=46)),"no_eligible_reviewed_drafts")
+        inbox=json.loads(self.settings[INBOX]); inbox[ASIN]["published_at"]=(NOW-timedelta(hours=13)).isoformat(); self.settings[INBOX]=json.dumps(inbox)
+        self.assertEqual(self.run_fixture(),"no_eligible_reviewed_drafts")
         self.assertFalse(any(method=="sendMessage" for method,_ in self.calls))
     def test_wrong_destination(self):
         self.assertEqual(self.run_fixture({**ENV,"TELEGRAM_CHANNEL_ID":"-100999999999"}),"destination_mismatch")

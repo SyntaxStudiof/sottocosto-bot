@@ -52,11 +52,20 @@ def discount_percent(current, reference):
 # Only an explicitly labelled EUR pair can be used without manual confirmation.
 _AMOUNT = r"([0-9][0-9.,]*)"
 _CONDITIONS = re.compile(
-    r"\b(?:coupon|codice|codici|voucher|prime|abbonamento|iscriviti|"
-    r"ricaricabile|cashback|sconto\s+extra|spedizione|al\s+mese|"
+    r"\b(?:coupon|codice|codici|voucher|abbonamento|iscriviti|"
+    r"ricaricabile|cashback|sconto\s+extra|al\s+mese|"
     r"rate|a\s+partire\s+da|fino\s+a|acquista\s+e\s+risparmia|"
     r"solo\s+per|anzich[eé]\s+con)\b", re.I
 )
+# "Prime" alone does not make a labelled price pair conditional (channels
+# routinely write "spedizione Prime gratuita"); "solo per ... Prime" is
+# still rejected via "solo per" above.
+# A labelled savings amount ("Risparmi: 157,37€") is a third EUR value that
+# real channels add next to the pair; it is checked against the pair and
+# then removed so it cannot be mistaken for a price.
+_SAVINGS = re.compile(
+    r"\b(?:risparmi[oa]?|risparmio\s+di)\b[ \t]*[:=]?[ \t]*"
+    r"(?:€[ \t]*([0-9][0-9.,]*)|([0-9][0-9.,]*)[ \t]*€)(?![0-9.,])", re.I)
 
 
 def explicit_offer_prices(text):
@@ -67,6 +76,21 @@ def explicit_offer_prices(text):
     """
     if not isinstance(text, str) or _CONDITIONS.search(text):
         return None, None
+    savings = [parse_eur(a or b) for a, b in _SAVINGS.findall(text)]
+    if len(savings) > 1 or (savings and savings[0] is None):
+        return None, None
+    savings = savings[0] if savings else None
+    text = _SAVINGS.sub(" ", text)
+
+    def checked(current, reference):
+        if discount_percent(current, reference) is None:
+            return None, None
+        # The labelled savings, when present, must match the pair (1 cent
+        # tolerance for channel rounding); otherwise attribution is unsafe.
+        if savings is not None and abs((reference - current) - savings) > Decimal("0.01"):
+            return None, None
+        return current, reference
+
     def labelled(label):
         pattern = rf"\b(?:{label})[ \t]*[:=]?[ \t]*(?:€[ \t]*{_AMOUNT}|{_AMOUNT}[ \t]*€)(?![0-9.,])"
         matches = re.findall(pattern, text, re.I)
@@ -78,16 +102,18 @@ def explicit_offer_prices(text):
     euro_values = re.findall(r"€[ \t]*([0-9][0-9.,]*)|(?<![0-9.,])([0-9][0-9.,]*)[ \t]*€", text)
     if len(euro_values) != 2:
         return None, None
-    if discount_percent(current, reference) is not None:
-        return current, reference
+    pair = checked(current, reference)
+    if pair != (None, None):
+        return pair
     # Common source-channel phrasings with an explicit direction, e.g.
     # "Passa da 159,00€ a 99,99€" or "99,99 € invece di 159,00 €".
     # Still exactly two EUR amounts and no conditional-promotion words.
     amount = rf"(?:€[ \t]*{_AMOUNT}|{_AMOUNT}[ \t]*€)"
     patterns = (
         (rf"\b(?:passa|scende|cala|ribassat[oa])\s+da[ \t]*{amount}[ \t]+a[ \t]*{amount}", True),
-        (rf"{amount}[ \t]+invece\s+di[ \t]*{amount}", False),
+        (rf"{amount}[ \t]+(?:invece\s+di|anzich[eé])\s*{amount}", False),
         (rf"\bda[ \t]*{amount}[ \t]+a\s+sol[io][ \t]*{amount}", True),
+        (rf"\bda[ \t]*{amount}[ \t]+a[ \t]*{amount}", True),
     )
     for pattern, reference_first in patterns:
         matches = re.findall(pattern, text, re.I)
@@ -97,8 +123,9 @@ def explicit_offer_prices(text):
         if len(values) != 2 or None in values:
             continue
         reference, current = values if reference_first else values[::-1]
-        if discount_percent(current, reference) is not None:
-            return current, reference
+        pair = checked(current, reference)
+        if pair != (None, None):
+            return pair
     return None, None
 
 

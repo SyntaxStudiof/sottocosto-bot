@@ -57,8 +57,24 @@ class PricePhrasingTests(unittest.TestCase):
     def test_conditional_or_ambiguous_still_rejected(self):
         for text in ("Passa da 159,00€ a 99,99€ con coupon",
                      "Passa da 159,00€ a 99,99€\nSpedizione 4,99€",
-                     "99,99€ 159,00€"):
+                     "99,99€ 159,00€",
+                     "Passa da 159,00€ a 99,99€ solo per utenti Prime",
+                     # Savings amount inconsistent with the pair: unsafe.
+                     "Passa da 267,36€ a 109,99€\nRisparmi: 10,00€"):
             self.assertEqual(explicit_offer_prices(text), (None, None))
+
+    def test_real_channel_formats(self):
+        # scontiamolo: pair plus a labelled savings amount.
+        self.assertEqual(
+            explicit_offer_prices("Passa da 267,36€ a 109,99€\nRisparmi: 157,37€"),
+            (Decimal("109.99"), Decimal("267.36")))
+        # Prime mentioned for shipping does not block an attributable pair.
+        self.assertEqual(
+            explicit_offer_prices("A 56,99€ invece di 79,99€\nSpedizione Prime gratuita"),
+            (Decimal("56.99"), Decimal("79.99")))
+        self.assertEqual(
+            explicit_offer_prices("56,99€ anziché 79,99€"),
+            (Decimal("56.99"), Decimal("79.99")))
 
 
 class DiscoveryFilterTests(unittest.TestCase):
@@ -86,6 +102,42 @@ class DiscoveryFilterTests(unittest.TestCase):
         ])
         self.assertEqual(result["new"], 1)
         self.assertEqual(len(d.load_inbox(settings, NOW)), 1)
+
+
+class RealFormatDiscoveryTests(unittest.TestCase):
+    def test_link_amazon_resolved(self):
+        with patch.object(d, "resolve_product_link",
+                          return_value=(ASIN, "https://www.amazon.it/dp/" + ASIN)):
+            result, settings = discovery_run([message(
+                "Notebook Pro 16\nPassa da 100,00€ a 70,00€\n"
+                "https://link.amazon/B0abc123")])
+        self.assertEqual(result["new"], 1)
+        self.assertIn(ASIN, d.load_inbox(settings, NOW))
+
+    def test_multi_product_message_split_by_block(self):
+        text = (
+            "Notebook Pro 16\nPassa da 100,00€ a 70,00€\n"
+            "https://www.amazon.it/dp/B000000001\n\n"
+            "Cuffie Wireless X\nA 40,00€ invece di 80,00€\n"
+            "https://www.amazon.it/dp/B000000002\n\n"
+            "Mouse Gaming Y\nPassa da 50,00€ a 45,00€\n"
+            "https://www.amazon.it/dp/B000000003")
+        result, settings = discovery_run([message(text)])
+        inbox = d.load_inbox(settings, NOW)
+        # Third block is only -10%: queued are the two >=20% blocks, each
+        # with its own prices.
+        self.assertEqual(result["new"], 2)
+        self.assertEqual(inbox["B000000001"]["price"], "70,00")
+        self.assertEqual(inbox["B000000002"]["price"], "40,00")
+        self.assertNotIn("B000000003", inbox)
+
+    def test_queue_survives_hours_not_minutes(self):
+        result, settings = discovery_run([message(
+            "Notebook Pro 16\nPassa da 100,00€ a 70,00€\n"
+            "https://www.amazon.it/dp/" + ASIN, minutes=180)])
+        self.assertEqual(result["new"], 1)
+        self.assertIn(ASIN, d.load_inbox(settings, NOW + timedelta(hours=6)))
+        self.assertEqual(d.load_inbox(settings, NOW + timedelta(hours=13)), {})
 
 
 class PublisherRuleTests(unittest.TestCase):
