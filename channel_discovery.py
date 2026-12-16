@@ -35,16 +35,21 @@ PAUSE = "discovery_public_paused"
 CURSOR_PREFIX = "discovery_cursor_"
 INBOX = "channel_discovery_inbox"
 MAX_INBOX = 100
-FRESHNESS = timedelta(minutes=45)
+# GitHub's schedule often runs far less often than the cron asks, so a
+# 45-minute window left the queue almost always empty. Offers stay usable
+# for half a day; the post states when the price was detected and that
+# Amazon's page prevails at purchase time.
+FRESHNESS = timedelta(hours=12)
 SEEN_TTL = timedelta(hours=48)
 SEEN_KEY = "discovery_recent_asins_v3"
 MAX_SEEN = 800
-MAX_MESSAGES = 10
+MAX_MESSAGES = 50
 MAX_ASINS_PER_MESSAGE = 3
-MAX_SHORT_LINKS_PER_CHANNEL = 3
+MAX_SHORT_LINKS_PER_CHANNEL = 12
 MIN_DISCOUNT_PERCENT = 20
-MAX_MEDIA_FETCHES = 6
-URL_RE = re.compile(r"https://(?:www\.)?(?:amazon\.it|amzn\.to|amzn\.eu)/[^\s<>]+", re.I)
+MAX_MEDIA_FETCHES = 12
+URL_RE = re.compile(r"https://(?:www\.)?(?:amazon\.it|amzn\.to|amzn\.eu|link\.amazon)/[^\s<>]+", re.I)
+SHORT_HOSTS = {"amzn.to", "amzn.eu", "link.amazon"}
 
 
 def permission(settings, channel, now):
@@ -254,7 +259,7 @@ def extract_asins(message, remaining_short):
         if not is_product_url(url):
             continue
         asin = identity(None, url)
-        if not asin and urlsplit(url).hostname in {"amzn.to", "amzn.eu"} and remaining_short[0] > 0:
+        if not asin and urlsplit(url).hostname in SHORT_HOSTS and remaining_short[0] > 0:
             remaining_short[0] -= 1
             try:
                 asin, _ = resolve_product_link(url, timeout=5, max_redirects=3)
@@ -265,6 +270,76 @@ def extract_asins(message, remaining_short):
         if len(found) >= MAX_ASINS_PER_MESSAGE:
             break
     return found
+
+
+def _block_label(block, asin):
+    probe = type("Probe", (), {"text": block, "entities": []})()
+    return factual_label(probe, {asin})
+
+
+def extract_offers(message, remaining_short):
+    """Offers from one source message: [{asin, price, reference, discount, label}].
+
+    Single-product messages keep the strict whole-message attribution.
+    Multi-product messages (some channels post 3 deals at once) are split
+    into blocks: a block counts only when it carries exactly one product
+    link and its own explicit price pair, so prices are never attributed
+    to the wrong product.
+    """
+    raw = (message.text or "")[:12000]
+    # Resolve each distinct product URL once (text links and entity links).
+    urls = [u.rstrip(".,);]") for u in URL_RE.findall(raw)]
+    for entity in getattr(message, "entities", None) or []:
+        url = getattr(entity, "url", "")
+        if isinstance(url, str) and is_product_url(url):
+            urls.append(url)
+    url_asin = {}
+    for url in dict.fromkeys(urls):
+        if not is_product_url(url):
+            continue
+        asin = identity(None, url)
+        if not asin and urlsplit(url).hostname in SHORT_HOSTS and remaining_short[0] > 0:
+            remaining_short[0] -= 1
+            try:
+                asin, _ = resolve_product_link(url, timeout=5, max_redirects=3)
+            except Exception:
+                asin = None
+        if asin and identity(asin) == asin:
+            url_asin[url] = asin
+    asins = set(url_asin.values())
+    if len(asins) == 1:
+        asin = next(iter(asins))
+        price, reference = explicit_offer_prices(raw)
+        return [{"asin": asin, "price": price, "reference": reference,
+                 "discount": discount_percent(price, reference),
+                 "label": factual_label(message, asins)}]
+    if not asins:
+        return []
+    blocks = re.split(r"\n\s*\n|^\s*(?:-{3,}|•{3,}|_{3,})\s*$", raw, flags=re.M)
+    if len(blocks) < 2:
+        # No paragraph breaks: segment the text at each product link; the
+        # text before a link belongs to that link's product.
+        blocks, start = [], 0
+        for match in URL_RE.finditer(raw):
+            blocks.append(raw[start:match.end()])
+            start = match.end()
+    offers, used = [], set()
+    for block in blocks:
+        block_urls = {u.rstrip(".,);]") for u in URL_RE.findall(block)}
+        block_asins = {url_asin[u] for u in block_urls if u in url_asin}
+        if len(block_asins) != 1:
+            continue
+        asin = next(iter(block_asins))
+        if asin in used:
+            continue
+        price, reference = explicit_offer_prices(block)
+        discount = discount_percent(price, reference)
+        if discount is None:
+            continue
+        used.add(asin)
+        offers.append({"asin": asin, "price": price, "reference": reference,
+                       "discount": discount, "label": _block_label(block, asin)})
+    return offers
 
 
 @contextmanager
@@ -384,17 +459,16 @@ def run(env, now=None):
                     if message.id <= last:
                         continue
                     channel_stats["fresh"] += 1
-                    asins = extract_asins(message, remaining_short)
-                    label = factual_label(message, asins)
-                    # Prices are attributable only to a single-product message.
-                    price = reference = discount = None
-                    if len(asins) == 1:
-                        price, reference = explicit_offer_prices(message.text or "")
-                        discount = discount_percent(price, reference)
-                    if discount is None or discount < MIN_DISCOUNT_PERCENT:
+                    offers = [o for o in extract_offers(message, remaining_short)
+                              if o["discount"] is not None
+                              and o["discount"] >= MIN_DISCOUNT_PERCENT]
+                    if not offers:
                         counts["below_discount"] += 1
                         continue
-                    for asin in asins:
+                    for offer in offers:
+                        asin = offer["asin"]
+                        price, reference = offer["price"], offer["reference"]
+                        discount, label = offer["discount"], offer["label"]
                         if asin in excluded or asin in seen or asin in inbox or asin in updates:
                             counts["duplicates"] += 1
                             channel_stats["duplicates"] += 1

@@ -39,7 +39,8 @@ class NeutralPublisherTests(unittest.TestCase):
         self.assertEqual(self.execute(),"no_fresh_identified_neutral_candidates")
     def test_no_unknown_stale_or_history(self):
         self.assertEqual(self.execute(facts={}),"no_fresh_identified_neutral_candidates")
-        self.assertEqual(self.execute(now=NOW+timedelta(minutes=46)),"no_fresh_identified_neutral_candidates")
+        inbox=json.loads(self.settings[INBOX]); inbox[ASIN]["published_at"]=(NOW-timedelta(hours=13)).isoformat(); self.settings[INBOX]=json.dumps(inbox)
+        self.assertEqual(self.execute(),"no_fresh_identified_neutral_candidates")
         self.assertEqual(self.execute(rows=[{"ASIN":ASIN,"stato":"PUBBLICATO"}]),"no_fresh_identified_neutral_candidates")
         self.assertFalse(any(x[0]=="sendMessage" for x in self.calls))
     def test_pause_and_push(self):

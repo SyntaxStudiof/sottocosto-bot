@@ -5,7 +5,7 @@ from urllib.parse import urlsplit, urljoin
 
 import requests
 
-PRODUCT_HOSTS = frozenset({"amazon.it", "www.amazon.it", "amzn.to", "amzn.eu"})
+PRODUCT_HOSTS = frozenset({"amazon.it", "www.amazon.it", "amzn.to", "amzn.eu", "link.amazon"})
 IMAGE_HOSTS = frozenset({
     "m.media-amazon.com",
     "images-na.ssl-images-amazon.com",
@@ -113,7 +113,7 @@ def resolve_product_link(url, timeout=10, max_redirects=5):
         asin = identity(None, url)
         if asin:
             return asin, url
-        if urlsplit(url).hostname not in {"amzn.to", "amzn.eu"}:
+        if urlsplit(url).hostname not in {"amzn.to", "amzn.eu", "link.amazon"}:
             raise ValueError("Link diretto senza ASIN")
         with requests.get(url, allow_redirects=False, timeout=timeout, stream=True) as response:
             if response.status_code not in (301, 302, 303, 307, 308) or not response.headers.get("Location"):
