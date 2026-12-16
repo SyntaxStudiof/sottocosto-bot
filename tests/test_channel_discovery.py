@@ -48,14 +48,15 @@ class DiscoveryTests(unittest.TestCase):
         client = MagicMock()
         client.get_entity.return_value = SimpleNamespace(id=123, username=CHANNEL, broadcast=True)
         client.iter_messages.return_value = [SimpleNamespace(id=10, date=NOW - timedelta(minutes=1),
-            text="Copied description 100 € https://www.amazon.it/dp/" + ASIN, entities=[])]
+            text="Notebook Pro 16\nPassa da 100,00€ a 75,00€\nhttps://www.amazon.it/dp/" + ASIN, entities=[])]
         with patch.object(d, "get_settings", side_effect=lambda **kw: dict(settings)), patch.object(d, "get_all_rows", return_value=([], None)), patch.object(d, "open_client", return_value=nullcontext(client)), patch.object(d, "set_states", side_effect=lambda values, **kw: settings.update(values)):
             self.assertEqual(d.run(ENV, NOW)["new"], 1)
             self.assertEqual(d.run(ENV, NOW)["new"], 0)
         record = json.loads(settings[d.INBOX])[ASIN]
-        self.assertEqual(set(record), {"source", "observed_at", "published_at"})
+        self.assertEqual(set(record), {"source", "observed_at", "published_at", "price", "reference", "discount", "label", "category"})
+        self.assertEqual((record["price"], record["reference"], record["discount"]), ("75,00", "100,00", 25))
         self.assertEqual(record["published_at"], (NOW - timedelta(minutes=1)).isoformat())
-        self.assertNotIn("Copied", settings[d.INBOX])
+        self.assertNotIn("Passa da", settings[d.INBOX])
         self.assertEqual(settings[d.CURSOR_PREFIX + CHANNEL.lower()], "10")
 
     def test_reassigned_username_not_read(self):
@@ -71,7 +72,7 @@ class DiscoveryTests(unittest.TestCase):
         client = MagicMock()
         client.get_entity.side_effect = lambda channel: SimpleNamespace(id=d.CHANNELS.index(channel)+1, username=channel, broadcast=True)
         client.iter_messages.side_effect = lambda entity, **kw: [SimpleNamespace(id=10, date=NOW - timedelta(minutes=1),
-            text="https://www.amazon.it/dp/" + ASIN, entities=[])] if entity.username == CHANNEL else []
+            text="Passa da 100,00€ a 75,00€\nhttps://www.amazon.it/dp/" + ASIN, entities=[])] if entity.username == CHANNEL else []
         with patch.object(d, "get_settings", side_effect=lambda **kw: dict(settings)), patch.object(d, "get_all_rows", return_value=([], None)), patch.object(d, "open_client", return_value=nullcontext(client)), patch.object(d, "set_states", side_effect=lambda values, **kw: settings.update(values)):
             self.assertEqual(d.run(ENV, NOW)["new"], 1)
             self.assertEqual(d.run(ENV, NOW)["new"], 0)
@@ -100,7 +101,7 @@ class DiscoveryTests(unittest.TestCase):
         settings = {d.CURSOR_PREFIX + CHANNEL.lower(): "1"}
         client = MagicMock()
         client.get_entity.side_effect = lambda channel: SimpleNamespace(id=d.CHANNELS.index(channel)+1, username=channel, broadcast=True)
-        fresh = SimpleNamespace(id=50, date=NOW-timedelta(minutes=2), text="https://www.amazon.it/dp/"+ASIN, entities=[])
+        fresh = SimpleNamespace(id=50, date=NOW-timedelta(minutes=2), text="Passa da 100,00€ a 75,00€\nhttps://www.amazon.it/dp/"+ASIN, entities=[])
         stale = SimpleNamespace(id=40, date=NOW-timedelta(minutes=46), text="https://www.amazon.it/dp/B000000001", entities=[])
         client.iter_messages.side_effect = lambda entity, **kw: [fresh, stale] if entity.username == CHANNEL else []
         with patch.object(d,"get_settings",side_effect=lambda **kw:dict(settings)), patch.object(d,"get_all_rows",return_value=([],None)), patch.object(d,"open_client",return_value=nullcontext(client)), patch.object(d,"set_states",side_effect=lambda values,**kw:settings.update(values)):
@@ -119,9 +120,9 @@ class DiscoveryTests(unittest.TestCase):
         client.get_entity.side_effect = lambda channel: SimpleNamespace(id=d.CHANNELS.index(channel)+1, username=channel, broadcast=True)
         def messages(entity, **kw):
             if entity.username == d.CHANNELS[0]:
-                return [SimpleNamespace(id=1, date=NOW-timedelta(minutes=2), text="https://www.amazon.it/dp/"+ASIN+"?tag=first", entities=[])]
+                return [SimpleNamespace(id=1, date=NOW-timedelta(minutes=2), text="Passa da 100,00€ a 75,00€\nhttps://www.amazon.it/dp/"+ASIN+"?tag=first", entities=[])]
             if entity.username == d.CHANNELS[1]:
-                return [SimpleNamespace(id=2, date=NOW-timedelta(minutes=1), text="https://amzn.to/example", entities=[])]
+                return [SimpleNamespace(id=2, date=NOW-timedelta(minutes=1), text="Passa da 100,00€ a 75,00€\nhttps://amzn.to/example", entities=[])]
             return []
         client.iter_messages.side_effect = messages
         with patch.object(d,"get_settings",side_effect=lambda **kw:dict(settings)), patch.object(d,"get_all_rows",return_value=([],None)), patch.object(d,"open_client",return_value=nullcontext(client)), patch.object(d,"set_states",side_effect=lambda values,**kw:settings.update(values)), patch.object(d,"resolve_product_link",return_value=(ASIN,"https://www.amazon.it/gp/product/"+ASIN+"?tag=second")):
@@ -130,7 +131,7 @@ class DiscoveryTests(unittest.TestCase):
             self.assertEqual(result["duplicates"],1)
             self.assertEqual(len(d.load_inbox(settings,NOW)),1)
             later = NOW+timedelta(hours=1)
-            client.iter_messages.side_effect = lambda entity, **kw: [SimpleNamespace(id=3,date=later-timedelta(minutes=1),text="https://www.amazon.it/dp/"+ASIN+"?tag=third",entities=[])] if entity.username == d.CHANNELS[2] else []
+            client.iter_messages.side_effect = lambda entity, **kw: [SimpleNamespace(id=3,date=later-timedelta(minutes=1),text="Passa da 100,00€ a 75,00€\nhttps://www.amazon.it/dp/"+ASIN+"?tag=third",entities=[])] if entity.username == d.CHANNELS[2] else []
             self.assertEqual(d.run(ENV,later)["new"],0)
             self.assertEqual(d.load_inbox(settings,later),{})
             self.assertIn(ASIN,d.seen_asins(settings,later))
@@ -140,7 +141,7 @@ class DiscoveryTests(unittest.TestCase):
         settings = {d.SEEN_KEY:json.dumps({"B%09d"%i:past.isoformat() for i in range(d.MAX_SEEN)})}
         client = MagicMock()
         client.get_entity.side_effect = lambda channel: SimpleNamespace(id=d.CHANNELS.index(channel)+1, username=channel, broadcast=True)
-        client.iter_messages.side_effect = lambda entity, **kw: [SimpleNamespace(id=10,date=NOW-timedelta(minutes=1),text="https://www.amazon.it/dp/"+ASIN,entities=[])] if entity.username==CHANNEL else []
+        client.iter_messages.side_effect = lambda entity, **kw: [SimpleNamespace(id=10,date=NOW-timedelta(minutes=1),text="Passa da 100,00€ a 75,00€\nhttps://www.amazon.it/dp/"+ASIN,entities=[])] if entity.username==CHANNEL else []
         with patch.object(d,"get_settings",side_effect=lambda **kw:dict(settings)), patch.object(d,"get_all_rows",return_value=([],None)), patch.object(d,"open_client",return_value=nullcontext(client)), patch.object(d,"set_states",side_effect=lambda values,**kw:settings.update(values)):
             result=d.run(ENV,NOW)
         self.assertEqual(result["new"],0)
