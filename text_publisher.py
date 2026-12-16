@@ -1,6 +1,11 @@
-"""Text-only affiliate publisher, separate from the disabled price/photo sender.
-Only reviewed editorial drafts with a current candidate and documented destination.
-No scraping, price claims, images, or reuse of other channels' copy.
+"""Hourly affiliate publisher for the queued discounted offers.
+
+One post per hour, 08:00-22:00 Europe/Rome, only offers discounted by at
+least 20% with previous and current price. Photo when a clean Amazon product
+image was queued, otherwise a compact text post with Telegram's native link
+preview. Prices are those reported by the source channels until the Amazon
+Creators API is available (owner decision, 2026-12-16); the post states when
+they were detected and that Amazon's page prevails at purchase time.
 """
 import json
 import os
@@ -18,13 +23,15 @@ from candidate_review import available_facts
 from security import is_asin
 from editorial_digest import api
 from post_layout import commercial_data, format_post, send_payload
+from price_rules import discount_percent
 from publication_rules import in_window, ITALY
 from sheet_client import get_settings, get_all_rows, set_states
 
 DESTINATION = "text_publication_destination_v1"
 SENT_PREFIX = "text_publication_asin_"
 LAST = "text_publication_last_attempt"
-MIN_INTERVAL = timedelta(minutes=30)
+MIN_INTERVAL = timedelta(minutes=60)
+MIN_DISCOUNT_PERCENT = 20
 NEUTRAL_PAUSE = "text_neutral_paused"
 AFFILIATE_PAUSE = "text_affiliate_paused"
 RELEASE_CHECK = "text_recovery_20261212_attempt"
@@ -131,10 +138,20 @@ def eligible(settings, rows, now, tag):
                            "description":CATEGORY_GUIDANCE[category]+" Verifica il modello nella scheda Amazon.",
                            "link":"https://www.amazon.it/dp/"+asin+"?tag="+tag})
     for record in result:
+        item = inbox[record["asin"]]
+        if item.get("price") and item.get("reference"):
+            record.update(price=item["price"], reference=item["reference"],
+                          checked_at=item["published_at"])
+            if item.get("image_url"):
+                record["image_url"] = item["image_url"]
+        # Documented Amazon-origin data, when present, wins over reported prices.
         record.update(commercial_data(settings,record["asin"],now))
-    # Prefer complete, documented offers; fallback remains compact.
-    return sorted(result,key=lambda r:(bool(r.get("price") and r.get("image_url")),
-                  bool(r.get("price")),bool(r.get("image_url")),
+    # Only real discounted offers go out: previous + current price, >=20% off.
+    result = [r for r in result
+              if (discount_percent(r.get("price"), r.get("reference")) or 0) >= MIN_DISCOUNT_PERCENT]
+    # Biggest discount first, then photo, then freshest.
+    return sorted(result,key=lambda r:(discount_percent(r.get("price"),r.get("reference")) or 0,
+                  bool(r.get("image_url")),
                   inbox[r["asin"]]["published_at"],r["asin"]),reverse=True)
 
 
