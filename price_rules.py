@@ -76,9 +76,30 @@ def explicit_offer_prices(text):
     reference = labelled(r"prezzo\s+(?:consigliato|originale|pieno|precedente|di\s+riferimento)")
     # Extra monetary amounts make attribution uncertain (shipping, variants, etc.).
     euro_values = re.findall(r"€[ \t]*([0-9][0-9.,]*)|(?<![0-9.,])([0-9][0-9.,]*)[ \t]*€", text)
-    if len(euro_values) != 2 or discount_percent(current, reference) is None:
+    if len(euro_values) != 2:
         return None, None
-    return current, reference
+    if discount_percent(current, reference) is not None:
+        return current, reference
+    # Common source-channel phrasings with an explicit direction, e.g.
+    # "Passa da 159,00€ a 99,99€" or "99,99 € invece di 159,00 €".
+    # Still exactly two EUR amounts and no conditional-promotion words.
+    amount = rf"(?:€[ \t]*{_AMOUNT}|{_AMOUNT}[ \t]*€)"
+    patterns = (
+        (rf"\b(?:passa|scende|cala|ribassat[oa])\s+da[ \t]*{amount}[ \t]+a[ \t]*{amount}", True),
+        (rf"{amount}[ \t]+invece\s+di[ \t]*{amount}", False),
+        (rf"\bda[ \t]*{amount}[ \t]+a\s+sol[io][ \t]*{amount}", True),
+    )
+    for pattern, reference_first in patterns:
+        matches = re.findall(pattern, text, re.I)
+        if len(matches) != 1:
+            continue
+        values = [parse_eur(value) for value in matches[0] if value]
+        if len(values) != 2 or None in values:
+            continue
+        reference, current = values if reference_first else values[::-1]
+        if discount_percent(current, reference) is not None:
+            return current, reference
+    return None, None
 
 
 def normalize_offer_prices(data):
