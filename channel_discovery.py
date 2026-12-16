@@ -1,7 +1,15 @@
-"""Limited private product-identifier discovery from selected public channels.
-No AI, scraping Amazon pages, copying messages, images, prices, or sending posts.
-Legacy monitor/publisher remain disabled.
+"""Offer discovery from the selected public channels already configured here.
+
+Fresh messages are reduced to ASIN, a short factual label and the explicitly
+reported price pair. Only offers discounted by at least MIN_DISCOUNT_PERCENT
+enter the persistent queue (Google Sheet Config state). The product photo is
+taken from the Amazon product page itself, never from a source channel post
+(which may carry another channel's logo); when it cannot be verified the
+publisher falls back to a text post with Telegram's native link preview.
+No Creators API yet: reported prices come from the source messages, as the
+owner accepted on 2026-12-16, and are rechecked by the reader on Amazon.
 """
+import html
 import json
 import os
 import re
@@ -12,7 +20,8 @@ from urllib.parse import urlsplit
 from dedup_rules import identity, date_utc
 from offer_metadata import title_candidates, classify
 from editorial_drafts import editorial_text
-from security import is_product_url, resolve_product_link
+from price_rules import explicit_offer_prices, discount_percent, format_eur, parse_eur
+from security import is_product_url, resolve_product_link, fetch_product_page, is_amazon_image
 from sheet_client import get_settings, get_all_rows, set_states
 
 CHANNELS = (
@@ -33,6 +42,8 @@ MAX_SEEN = 800
 MAX_MESSAGES = 10
 MAX_ASINS_PER_MESSAGE = 3
 MAX_SHORT_LINKS_PER_CHANNEL = 3
+MIN_DISCOUNT_PERCENT = 20
+MAX_MEDIA_FETCHES = 6
 URL_RE = re.compile(r"https://(?:www\.)?(?:amazon\.it|amzn\.to|amzn\.eu)/[^\s<>]+", re.I)
 
 
@@ -186,6 +197,14 @@ def load_inbox(settings, now):
             # Revalidate stored factual designation; never load arbitrary message text.
             if valid_label(item.get("label")) and item.get("category") == classify(item["label"]):
                 result[asin].update(label=item["label"], category=item["category"])
+            # Recompute the discount from stored prices; never trust a stored %.
+            price, reference = parse_eur(item.get("price")), parse_eur(item.get("reference"))
+            discount = discount_percent(price, reference)
+            if discount is not None and discount >= MIN_DISCOUNT_PERCENT:
+                result[asin].update(price=format_eur(price), reference=format_eur(reference),
+                                    discount=discount)
+                if is_amazon_image(item.get("image_url")):
+                    result[asin]["image_url"] = item["image_url"]
     return result
 
 
@@ -264,6 +283,36 @@ def open_client(env):
         client.disconnect()
 
 
+def product_media(asin):
+    """Clean Amazon product photo (and title) from the product page itself.
+
+    Returns (image_url, title), either possibly None. Only Amazon image hosts
+    are accepted, so a source channel's logo can never leak into a post.
+    """
+    try:
+        _, page = fetch_product_page("https://www.amazon.it/dp/" + asin, timeout=8)
+    except Exception:
+        return None, None
+    image = None
+    for pattern in (r'<meta[^>]+property="og:image"[^>]+content="([^"]+)"',
+                    r'data-old-hires="([^"]+)"',
+                    r'id="landingImage"[^>]+src="([^"]+)"'):
+        match = re.search(pattern, page)
+        if match and is_amazon_image(html.unescape(match.group(1))):
+            image = html.unescape(match.group(1))
+            break
+    title = None
+    match = re.search(r'id="productTitle"[^>]*>(.*?)</span>', page, re.S)
+    if match:
+        cleaned = " ".join(html.unescape(re.sub(r"<[^>]+>", " ", match.group(1))).split())
+        cleaned = re.split(r"[,|;–—]", cleaned, maxsplit=1)[0].strip(" -.,")
+        if len(cleaned) > 80:
+            cleaned = cleaned[:81].rsplit(" ", 1)[0].strip(" -.,")
+        if valid_label(cleaned):
+            title = cleaned
+    return image, title
+
+
 def run(env, now=None):
     if not authorized_context(env):
         return {"state": "disabled"}
@@ -286,7 +335,8 @@ def run(env, now=None):
             seen.setdefault(asin, stamp.isoformat())
     if len(seen) > MAX_SEEN:
         raise ValueError("Registro duplicati pieno: nessuna nuova acquisizione")
-    counts = {"state": "ok", "sources": 0, "messages": 0, "new": 0, "errors": 0, "stale": 0, "duplicates": 0, "capacity_skips": 0, "labeled": 0}
+    counts = {"state": "ok", "sources": 0, "messages": 0, "new": 0, "errors": 0, "stale": 0, "duplicates": 0, "capacity_skips": 0, "labeled": 0, "below_discount": 0, "with_photo": 0}
+    media_budget = [MAX_MEDIA_FETCHES]
     with open_client(env) as client:
         for channel in allowed:
             channel_stats = {"channel": channel, "state": "pending", "messages": 0, "fresh": 0, "new": 0, "duplicates": 0, "latest_age_min": None}
@@ -336,6 +386,14 @@ def run(env, now=None):
                     channel_stats["fresh"] += 1
                     asins = extract_asins(message, remaining_short)
                     label = factual_label(message, asins)
+                    # Prices are attributable only to a single-product message.
+                    price = reference = discount = None
+                    if len(asins) == 1:
+                        price, reference = explicit_offer_prices(message.text or "")
+                        discount = discount_percent(price, reference)
+                    if discount is None or discount < MIN_DISCOUNT_PERCENT:
+                        counts["below_discount"] += 1
+                        continue
                     for asin in asins:
                         if asin in excluded or asin in seen or asin in inbox or asin in updates:
                             counts["duplicates"] += 1
@@ -346,9 +404,20 @@ def run(env, now=None):
                             counts["capacity_skips"] += 1
                             continue
                         updates[asin] = {"source": channel, "observed_at": now.isoformat(),
-                                         "published_at": stamp.astimezone(timezone.utc).isoformat()}
+                                         "published_at": stamp.astimezone(timezone.utc).isoformat(),
+                                         "price": format_eur(price),
+                                         "reference": format_eur(reference),
+                                         "discount": discount}
                         if label:
                             updates[asin].update(label)
+                        if media_budget[0] > 0:
+                            media_budget[0] -= 1
+                            image, title = product_media(asin)
+                            if image:
+                                updates[asin]["image_url"] = image
+                                counts["with_photo"] += 1
+                            if title and not label:
+                                updates[asin].update(label=title, category=classify(title))
                 # Revalidate scope and revocation before persistence.
                 latest = get_settings(fresh=True)
                 check_time = datetime.now(timezone.utc)
